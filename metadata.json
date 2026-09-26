@@ -1,0 +1,8 @@
+{
+  "name": "BH Finder - Boarding House Finder",
+  "description": "Find verified boarding houses, dorms, and bedspaces in Pajo, Lapu-Lapu City, Cebu and beyond.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
