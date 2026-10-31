@@ -19,6 +19,9 @@
     "paths": {
       "@/*": [
         "./*"
+      ],
+      "lucide-react": [
+        "./src/components/icons/MaterialIcons.tsx"
       ]
     },
     "allowImportingTsExtensions": true,

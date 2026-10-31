@@ -5,9 +5,15 @@ export interface UserProfile {
   name: string;
   email: string;
   phone?: string;
+  isPhoneVerified?: boolean;
   avatar?: string;
+  characterId?: string;
   role: UserRole;
   isHost: boolean;
+  isHostVerified?: boolean;
+  hostIdDocumentType?: string;
+  hostIdDocumentUrl?: string;
+  hostIdNameMatch?: boolean;
   savedListingIds: string[];
   createdAt: string;
   privacyPreferences: {
@@ -18,6 +24,7 @@ export interface UserProfile {
 
 export type ListingStatus = 
   | 'draft' 
+  | 'unverified'
   | 'pending_verification' 
   | 'approved' 
   | 'needs_changes' 
@@ -100,6 +107,14 @@ export interface BoardingHouseListing {
   photos: string[];
   rooms: RoomType[];
 
+  // Gender Policy & Advance/Deposit Terms
+  genderPolicy?: 'all' | 'female_only' | 'male_only' | 'coed_separate_rooms' | string;
+  genderPolicyDetail?: string;
+  advanceRentMonths?: number;
+  securityDepositAmount?: number;
+  isSecurityDepositRefundable?: boolean;
+  securityDepositTerms?: string;
+
   // Detailed Specifications & Living Rules
   specifications?: {
     roomDescription?: string;
@@ -133,6 +148,14 @@ export interface BoardingHouseListing {
   updatedAt: string;
 }
 
+export type InquiryStatus = 
+  | 'pending' 
+  | 'viewing_scheduled' 
+  | 'replied' 
+  | 'stay_confirmed' 
+  | 'cancelled_by_renter' 
+  | 'declined';
+
 export interface Inquiry {
   id: string;
   listingId: string;
@@ -148,9 +171,20 @@ export interface Inquiry {
   preferredViewingDate?: string;
   preferredViewingTime?: string;
   message: string;
-  status: 'pending' | 'viewing_scheduled' | 'replied' | 'declined';
+  status: InquiryStatus;
   hostReply?: string;
+  roomId?: string;
+  roomName?: string;
+  bedDeducted?: boolean;
+  stayConfirmedAt?: string;
+  stayCancelledAt?: string;
+  renterStatusNote?: string;
+  renterNotified?: boolean;
+  renterNotificationMessage?: string;
+  hostNotified?: boolean;
+  hostNotificationMessage?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface ListingReport {
@@ -166,6 +200,7 @@ export interface ListingReport {
     | 'unavailable_room' 
     | 'impersonation' 
     | 'payment_pressure' 
+    | 'host_misconduct'
     | 'other';
   details: string;
   status: 'pending_review' | 'action_taken' | 'dismissed';

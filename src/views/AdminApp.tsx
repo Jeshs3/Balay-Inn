@@ -2,20 +2,39 @@ import React, { useState, useEffect } from 'react';
 import { 
   ShieldAlert, ShieldCheck, CheckCircle2, XCircle, AlertTriangle, 
   FileText, MapPin, Eye, Clock, UserCheck, FileCheck, History, 
-  Filter, Ban, Check, ArrowLeft, Lock, LogOut, Key, Search, RefreshCw 
+  Filter, Ban, Check, ArrowLeft, Lock, LogOut, Key, Search, RefreshCw,
+  Mail, Loader2
 } from 'lucide-react';
 import { BoardingHouseListing, UserProfile, ListingReport, AuditLog } from '../types';
 import { storageService, DEMO_USERS } from '../services/storage';
+import { signInWithSupabaseAuth } from '../services/userService';
+import { formatCapitalizedName } from '../utils/nameFormatter';
+import { toFriendlyErrorMessage } from '../utils/friendlyError';
 
-export default function AdminApp() {
+export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } = {}) {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
     return sessionStorage.getItem('bh_admin_auth') === 'true';
   });
+  const [adminEmail, setAdminEmail] = useState('');
   const [passcode, setPasscode] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Admin User Profile
-  const adminUser: UserProfile = DEMO_USERS.admin;
+  // Admin User Profile (Retrieved from authenticated admin session)
+  const [adminUser, setAdminUser] = useState<UserProfile>(() => {
+    const active = storageService.getCurrentUser();
+    if (active && active.role === 'admin') return active;
+    return {
+      id: 'admin-official',
+      name: 'Municipal Administrator',
+      email: 'admin@balayinn.ph',
+      role: 'admin',
+      isHost: false,
+      savedListingIds: [],
+      createdAt: '2026-01-01T00:00:00Z',
+      privacyPreferences: { sharePhoneWithHost: false, allowLocationTracking: false },
+    };
+  });
 
   // Active Admin Portal Tab
   const [activeTab, setActiveTab] = useState<'verifications' | 'reports' | 'all_listings' | 'audit'>('verifications');
@@ -32,11 +51,22 @@ export default function AdminApp() {
   const [reviewNote, setReviewNote] = useState('');
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
-  const refreshData = () => {
-    setAllListings(storageService.getListings('admin', adminUser.id));
-    setReports(storageService.getReports('admin'));
-    setAuditLogs(storageService.getAuditLogs('admin'));
+  const refreshData = async () => {
+    setIsRefreshing(true);
+    try {
+      await storageService.refreshListingsFromSupabase();
+      await storageService.refreshReportsFromSupabase();
+      await storageService.refreshAuditLogsFromSupabase();
+      setAllListings(storageService.getListings('admin', adminUser.id));
+      setReports(storageService.getReports('admin'));
+      setAuditLogs(storageService.getAuditLogs('admin'));
+    } catch (err) {
+      console.warn('Failed to sync from Supabase:', err);
+    } finally {
+      setIsRefreshing(false);
+    }
   };
 
   useEffect(() => {
@@ -45,21 +75,52 @@ export default function AdminApp() {
     }
   }, [isAuthenticated]);
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (passcode.trim() === 'admin' || passcode.trim() === '1234' || passcode.trim() === 'admin2026' || passcode.trim() === '') {
-      sessionStorage.setItem('bh_admin_auth', 'true');
-      setIsAuthenticated(true);
-      setAuthError(null);
-    } else {
-      setAuthError('Invalid Admin Passcode. Use "admin" or leave empty to sign in.');
-    }
-  };
+    const emailNorm = adminEmail.trim().toLowerCase();
+    const pass = passcode.trim();
 
-  const handleOneClickAccess = () => {
-    sessionStorage.setItem('bh_admin_auth', 'true');
-    setIsAuthenticated(true);
+    if (!emailNorm || !emailNorm.includes('@')) {
+      setAuthError('Please enter a valid municipal administrator email address.');
+      return;
+    }
+    if (!pass) {
+      setAuthError('Please enter your administrator password.');
+      return;
+    }
+
+    setIsLoading(true);
     setAuthError(null);
+
+    try {
+      const result = await signInWithSupabaseAuth({
+        email_ad: emailNorm,
+        password: pass,
+        selectedRole: 'admin',
+      });
+
+      if (!result.success || !result.user) {
+        setIsLoading(false);
+        setAuthError(toFriendlyErrorMessage(result.error, 'Authentication failed. Please verify your administrator credentials.'));
+        return;
+      }
+
+      if (result.user.role !== 'admin') {
+        setIsLoading(false);
+        setAuthError('Access denied: This account does not possess municipal administrator privileges.');
+        return;
+      }
+
+      sessionStorage.setItem('bh_admin_auth', 'true');
+      sessionStorage.setItem('bh_role_selected_session', 'true');
+      storageService.setCurrentUser(result.user);
+      setAdminUser(result.user);
+      setIsAuthenticated(true);
+      setIsLoading(false);
+    } catch (err: any) {
+      setIsLoading(false);
+      setAuthError('Unable to sign in. Please check your credentials or internet connection.');
+    }
   };
 
   const handleLogout = () => {
@@ -67,7 +128,7 @@ export default function AdminApp() {
     setIsAuthenticated(false);
   };
 
-  const pendingListings = allListings.filter(l => l.status === 'pending_verification');
+  const pendingListings = allListings.filter(l => l.status === 'unverified' || l.status === 'pending_verification' || l.status === 'draft');
   const pendingReports = reports.filter(r => r.status === 'pending_review');
 
   const handleOpenReview = (listing: BoardingHouseListing) => {
@@ -79,11 +140,11 @@ export default function AdminApp() {
     setReviewNote('');
   };
 
-  const handleDecideVerification = (decision: 'approve' | 'needs_changes' | 'suspend') => {
+  const handleDecideVerification = async (decision: 'approve' | 'needs_changes' | 'suspend') => {
     if (!selectedReviewListing) return;
 
     try {
-      storageService.adminDecideVerification(
+      await storageService.adminDecideVerification(
         selectedReviewListing.id,
         {
           hostIdentity: checkIdentity,
@@ -100,15 +161,15 @@ export default function AdminApp() {
 
       setActionFeedback(
         decision === 'approve'
-          ? `Approved "${selectedReviewListing.title}"! Published to public search and map.`
+          ? `Approved "${selectedReviewListing.title}"! Status updated to Approved / Verified & published live.`
           : decision === 'needs_changes'
-          ? `Requested revisions for "${selectedReviewListing.title}".`
+          ? `Requested revisions for "${selectedReviewListing.title}". Status updated to Needs Changes.`
           : `Suspended "${selectedReviewListing.title}".`
       );
 
       setSelectedReviewListing(null);
       setTimeout(() => setActionFeedback(null), 4000);
-      refreshData();
+      await refreshData();
     } catch (err: any) {
       alert(err.message || 'Action failed');
     }
@@ -163,15 +224,33 @@ export default function AdminApp() {
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
               <label className="text-xs font-semibold text-slate-300 block mb-1.5">
-                Verification Officer Passcode
+                Authorized Municipal Admin Email
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="email"
+                  required
+                  value={adminEmail}
+                  onChange={(e) => setAdminEmail(e.target.value)}
+                  placeholder="admin@municipality.gov.ph"
+                  className="w-full pl-10 pr-4 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-purple-500"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-300 block mb-1.5">
+                Municipal Administrator Password
               </label>
               <div className="relative">
                 <Key className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="password"
+                  required
                   value={passcode}
                   onChange={(e) => setPasscode(e.target.value)}
-                  placeholder="Enter passcode or click Quick Access"
+                  placeholder="Enter administrator password"
                   className="w-full pl-10 pr-4 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-purple-500"
                 />
               </div>
@@ -183,27 +262,37 @@ export default function AdminApp() {
 
             <button
               type="submit"
-              className="w-full py-2.5 px-4 bg-purple-600 hover:bg-purple-500 text-white rounded-xl font-bold text-xs shadow-md transition-colors"
+              disabled={isLoading}
+              className="w-full py-2.5 px-4 bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white rounded-xl font-bold text-xs shadow-md transition-colors cursor-pointer flex items-center justify-center gap-2"
             >
-              Sign In to Verification Desk
+              {isLoading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin text-white" />
+                  <span>Verifying Credentials...</span>
+                </>
+              ) : (
+                <span>Sign In to Verification Desk</span>
+              )}
             </button>
           </form>
 
-          <div className="pt-3 border-t border-slate-700 text-center space-y-2">
-            <button
-              onClick={handleOneClickAccess}
-              className="w-full py-2.5 px-4 bg-slate-700 hover:bg-slate-600 text-purple-300 border border-purple-500/30 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
-            >
-              <CheckCircle2 className="w-4 h-4 text-purple-400" />
-              <span>One-Click Authorized Official Entry</span>
-            </button>
-
-            <a
-              href="/"
-              className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white pt-2 transition-colors"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" /> Return to Public Seeker App
-            </a>
+          <div className="pt-3 border-t border-slate-700 text-center">
+            {onBackToApp ? (
+              <button
+                type="button"
+                onClick={onBackToApp}
+                className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-white transition-colors cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> Return to Public Seeker App
+              </button>
+            ) : (
+              <a
+                href="/"
+                className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-white transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> Return to Public Seeker App
+              </a>
+            )}
           </div>
         </div>
       </div>
@@ -233,13 +322,24 @@ export default function AdminApp() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3">
-            <a
-              href="/"
-              className="py-1.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl text-xs font-semibold flex items-center gap-1 transition-colors border border-slate-700"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Seeker App</span>
-            </a>
+            {onBackToApp ? (
+              <button
+                type="button"
+                onClick={onBackToApp}
+                className="py-1.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl text-xs font-semibold flex items-center gap-1 transition-colors border border-slate-700 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Seeker App</span>
+              </button>
+            ) : (
+              <a
+                href="/"
+                className="py-1.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl text-xs font-semibold flex items-center gap-1 transition-colors border border-slate-700"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Seeker App</span>
+              </a>
+            )}
 
             <button
               onClick={handleLogout}
@@ -318,10 +418,12 @@ export default function AdminApp() {
 
           <button
             onClick={refreshData}
-            className="ml-auto p-2 bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white rounded-xl border border-slate-800 text-xs flex items-center gap-1 transition-colors"
-            title="Refresh portal data"
+            disabled={isRefreshing}
+            className="ml-auto px-3 py-2 bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white rounded-xl border border-slate-800 text-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+            title="Refresh portal verification data and reports"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-purple-400' : ''}`} />
+            <span className="text-[11px] font-semibold">{isRefreshing ? 'Syncing...' : 'Sync Live Data'}</span>
           </button>
         </div>
 
@@ -349,7 +451,7 @@ export default function AdminApp() {
 
             {pendingListings.length === 0 ? (
               <div className="bg-slate-900/60 p-8 rounded-3xl border border-slate-800 text-center space-y-2">
-                <CheckCircle2 className="w-10 h-10 text-emerald-400 mx-auto" />
+                <CheckCircle2 className="w-10 h-10 text-sky-400 mx-auto" />
                 <h4 className="font-bold text-sm text-white">All Clear! No Pending Submissions</h4>
                 <p className="text-xs text-slate-400 max-w-sm mx-auto">
                   All submitted boarding house listings have been audited. Check back when hosts submit new properties.
@@ -511,7 +613,7 @@ export default function AdminApp() {
                       <div className="flex items-center gap-2">
                         <span className="font-bold text-white text-sm">{listing.title}</span>
                         <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                          listing.status === 'approved' ? 'bg-emerald-950 text-emerald-300' : listing.status === 'suspended' ? 'bg-red-950 text-red-300' : 'bg-slate-800 text-slate-300'
+                          listing.status === 'approved' ? 'bg-emerald-950 text-sky-300' : listing.status === 'suspended' ? 'bg-red-950 text-red-300' : 'bg-slate-800 text-slate-300'
                         }`}>
                           {listing.status}
                         </span>
@@ -533,7 +635,7 @@ export default function AdminApp() {
                       {listing.status === 'suspended' && (
                         <button
                           onClick={() => handleToggleListingStatus(listing.id, false)}
-                          className="py-1 px-2.5 bg-emerald-950 hover:bg-emerald-900 text-emerald-300 rounded-lg text-xs font-semibold transition-colors"
+                          className="py-1 px-2.5 bg-emerald-950 hover:bg-[#152B4A] text-sky-300 rounded-lg text-xs font-semibold transition-colors"
                         >
                           Reactivate
                         </button>
@@ -569,7 +671,7 @@ export default function AdminApp() {
                       <span className="text-slate-200 font-semibold">{log.details}</span>
                     </div>
                     <p className="text-[11px] text-slate-400">
-                      Officer: {log.actorName} ({log.actorRole}) · Target: {log.targetType} {log.targetId}
+                      Administrator: {log.actorName} ({log.actorRole}) · Target: {log.targetType} {log.targetId}
                     </p>
                   </div>
                   <span className="text-[10px] text-slate-500 whitespace-nowrap">
@@ -661,7 +763,7 @@ export default function AdminApp() {
               <div className="flex items-center gap-2 pt-2 border-t border-slate-800">
                 <button
                   onClick={() => handleDecideVerification('approve')}
-                  className="flex-1 py-2.5 px-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs transition-colors"
+                  className="flex-1 py-2.5 px-3 bg-[#4682B4] hover:bg-sky-500 text-white font-bold rounded-xl text-xs transition-colors"
                 >
                   ✓ Approve &amp; Publish
                 </button>

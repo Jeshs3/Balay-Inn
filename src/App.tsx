@@ -25,6 +25,11 @@ import { AccessDenied } from './components/AccessDenied';
 import { RolePermissionsModal } from './components/RolePermissionsModal';
 import { RolePromptSplash } from './components/RolePromptSplash';
 import { LoggingOutModal } from './components/LoggingOutModal';
+import { ContactCompletionModal } from './components/ContactCompletionModal';
+import { PlatformSplashScreen } from './components/PlatformSplashScreen';
+import { ReportListingModal } from './components/ReportListingModal';
+import { AuthCallback } from './pages/AuthCallback';
+import { handlePostOAuthSync } from './services/userService';
 
 // Views
 import { HomeView } from './views/HomeView';
@@ -32,6 +37,8 @@ import { LibraryView } from './views/LibraryView';
 import { SavedView } from './views/SavedView';
 import { ProfileView } from './views/ProfileView';
 import { HostLibraryView } from './views/HostLibraryView';
+import AdminApp from './views/AdminApp';
+import { Building } from 'lucide-react';
 
 interface ForbiddenState {
   requiredRole: 'host' | 'admin';
@@ -87,9 +94,20 @@ const updateBrowserUrl = (tab: TabKey) => {
 };
 
 export default function App() {
+  // Check if current route is the OAuth callback
+  const isAuthCallbackRoute = 
+    window.location.pathname.startsWith('/auth/callback') || 
+    window.location.hash.startsWith('#/auth/callback') ||
+    window.location.hash.startsWith('#auth/callback');
+
+  if (isAuthCallbackRoute) {
+    return <AuthCallback />;
+  }
+
   const [currentUser, setCurrentUser] = useState<UserProfile>(() => storageService.getCurrentUser());
   const [activeTab, setActiveTab] = useState<TabKey>('home');
   const [hostSubTab, setHostSubTab] = useState<'listings' | 'inquiries' | 'create'>('listings');
+  const [editingHostListing, setEditingHostListing] = useState<BoardingHouseListing | null>(null);
   const [listings, setListings] = useState<BoardingHouseListing[]>([]);
   const [savedListingIds, setSavedListingIds] = useState<string[]>([]);
   
@@ -97,10 +115,13 @@ export default function App() {
   const [forbiddenState, setForbiddenState] = useState<ForbiddenState | null>(null);
   const [isRbacModalOpen, setIsRbacModalOpen] = useState(false);
 
-  // Splash Role Prompt State (prompts user on initial launch to choose their persona)
-  const [showRoleSplash, setShowRoleSplash] = useState<boolean>(() => {
-    return !sessionStorage.getItem('bh_role_selected_session');
+  // Official Visayas Platform Splash Screen (Default landing for new guests)
+  const [showPlatformSplash, setShowPlatformSplash] = useState<boolean>(() => {
+    const user = storageService.getCurrentUser();
+    if (user && user.role !== 'guest') return false;
+    return !sessionStorage.getItem('bh_platform_started');
   });
+  const [showRoleSplash, setShowRoleSplash] = useState<boolean>(false);
 
   // Logging Out Transition State
   const [loggingOutTransition, setLoggingOutTransition] = useState<{
@@ -122,9 +143,25 @@ export default function App() {
   const [selectedListing, setSelectedListing] = useState<BoardingHouseListing | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authContextText, setAuthContextText] = useState('Sign in to sync saved places and manage room inquiries');
+  const [showContactCompletion, setShowContactCompletion] = useState(false);
+  const [oauthPendingUser, setOauthPendingUser] = useState<UserProfile | null>(null);
 
-  // Refresh data from storage
-  const refreshData = useCallback(() => {
+  // Renter Report Listing Modal State
+  const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+  const [reportingListing, setReportingListing] = useState<BoardingHouseListing | null>(null);
+
+  const handleOpenReportListing = useCallback((listing?: BoardingHouseListing | null) => {
+    setReportingListing(listing || null);
+    setIsReportModalOpen(true);
+  }, []);
+
+  // Refresh data from storage & sync Supabase
+  const refreshData = useCallback(async () => {
+    try {
+      await storageService.refreshListingsFromSupabase();
+    } catch (e) {
+      console.warn('refreshData Supabase sync notice:', e);
+    }
     const user = storageService.getCurrentUser();
     setCurrentUser(user);
     setListings(storageService.getListings(user.role, user.id));
@@ -154,6 +191,23 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    // 1. Post-OAuth Sync (Google Sign-In callback)
+    handlePostOAuthSync().then((oauthResult) => {
+      if (oauthResult?.user) {
+        storageService.setCurrentUser(oauthResult.user);
+        setCurrentUser(oauthResult.user);
+        sessionStorage.setItem('bh_role_selected_session', 'true');
+        setShowRoleSplash(false);
+        if (oauthResult.needsContactNo) {
+          setOauthPendingUser(oauthResult.user);
+          setShowContactCompletion(true);
+        }
+      }
+    });
+
+    storageService.init().then(() => {
+      refreshData();
+    });
     refreshData();
     scrapeListingsForLocation(currentLocationName, currentCoords);
   }, []);
@@ -170,10 +224,11 @@ export default function App() {
   const navigateToTab = useCallback((targetTab: TabKey, userOverride?: UserProfile) => {
     const activeUser = userOverride || currentUser;
 
-    // Check for admin redirect to dedicated Admin Web App
+    // Check for admin view
     if (targetTab === 'admin') {
-      window.location.href = '/admin.html';
-      return 'home';
+      setActiveTab('admin');
+      updateBrowserUrl('admin');
+      return 'admin';
     }
 
     // Host dashboard navigation normalization:
@@ -200,6 +255,14 @@ export default function App() {
       return 'home';
     }
 
+    // For Guest, 'profile' is removed per instruction: guest mode has no profile page
+    if (activeUser.role === 'guest' && targetTab === 'profile') {
+      setShowRoleSplash(true);
+      setActiveTab('home');
+      updateBrowserUrl('home');
+      return 'home';
+    }
+
     setForbiddenState(null);
     setActiveTab(targetTab);
     updateBrowserUrl(targetTab);
@@ -211,13 +274,12 @@ export default function App() {
     const evaluateUrlRoute = () => {
       const requestedTab = getRequestedTabFromUrl();
 
-      // Check if user manually typed or clicked an admin link: Redirect to dedicated Admin Web App
+      // Check if user manually typed or clicked an admin link
       if (
         requestedTab === 'admin' ||
-        window.location.hash.toLowerCase().includes('admin') ||
-        window.location.pathname.toLowerCase().startsWith('/admin')
+        window.location.hash.toLowerCase().includes('admin')
       ) {
-        window.location.href = '/admin.html';
+        setActiveTab('admin');
         return;
       }
 
@@ -243,6 +305,14 @@ export default function App() {
 
       // If Host somehow enters #saved, normalize to home
       if (currentUser.role === 'host' && requestedTab === 'saved') {
+        setActiveTab('home');
+        updateBrowserUrl('home');
+        return;
+      }
+
+      // If Guest enters #profile, guest mode has no profile page: normalize to home and show splash
+      if (currentUser.role === 'guest' && requestedTab === 'profile') {
+        setShowRoleSplash(true);
         setActiveTab('home');
         updateBrowserUrl('home');
         return;
@@ -300,16 +370,35 @@ export default function App() {
     setShowRoleSplash(false);
   };
 
-  // Direct Log Out action triggered from top-right role component or profile
+  // Direct Log Out action: Clears session and returns user to the splash screen
   const handleDirectLogout = () => {
-    setLoggingOutTransition({
-      isOpen: true,
-      fromRole: currentUser.role,
-      fromName: currentUser.name || currentUser.role,
-      toRole: 'guest',
-      toName: 'Guest Explorer',
-      isDirectLogout: true,
-    });
+    sessionStorage.removeItem('bh_role_selected_session');
+    const guestUser = storageService.switchDemoRole('guest');
+    setCurrentUser(guestUser);
+    setListings(storageService.getListings('guest', guestUser.id));
+    setSavedListingIds(storageService.getSavedListingIds());
+    setActiveTab('home');
+    updateBrowserUrl('home');
+    setLoggingOutTransition(null);
+    setShowRoleSplash(true);
+  };
+
+  // Delete Profile action: wipes profile, resets to guest, and opens splash screen
+  const handleDeleteProfile = () => {
+    sessionStorage.removeItem('bh_role_selected_session');
+    const guestUser = storageService.deleteUserProfile();
+    setCurrentUser(guestUser);
+    setListings(storageService.getListings('guest', guestUser.id));
+    setSavedListingIds([]);
+    setActiveTab('home');
+    updateBrowserUrl('home');
+    setShowRoleSplash(true);
+  };
+
+  // Update profile revisions (name, phone, isPhoneVerified, character avatar)
+  const handleUpdateUser = (updated: UserProfile) => {
+    const saved = storageService.updateUserProfile(updated);
+    setCurrentUser(saved);
   };
 
   const finishLoggingOutTransition = () => {
@@ -317,11 +406,19 @@ export default function App() {
     const targetRole = loggingOutTransition.toRole;
     const wasDirectLogout = loggingOutTransition.isDirectLogout;
     setLoggingOutTransition(null);
-    sessionStorage.setItem('bh_role_selected_session', 'true');
-    handleRoleChanged(targetRole);
+    
     if (wasDirectLogout) {
+      sessionStorage.removeItem('bh_role_selected_session');
+      const guestUser = storageService.switchDemoRole('guest');
+      setCurrentUser(guestUser);
+      setListings(storageService.getListings('guest', guestUser.id));
+      setSavedListingIds(storageService.getSavedListingIds());
       setActiveTab('home');
       updateBrowserUrl('home');
+      setShowRoleSplash(true);
+    } else {
+      sessionStorage.setItem('bh_role_selected_session', 'true');
+      handleRoleChanged(targetRole);
     }
   };
 
@@ -336,24 +433,36 @@ export default function App() {
   };
 
   const handleLocationSelected = (locationName: string, coords: Coordinates) => {
+    const validLat = typeof coords?.lat === 'number' && !isNaN(coords.lat) && isFinite(coords.lat) ? coords.lat : DEFAULT_CEBU_COORDS.lat;
+    const validLng = typeof coords?.lng === 'number' && !isNaN(coords.lng) && isFinite(coords.lng) ? coords.lng : DEFAULT_CEBU_COORDS.lng;
+    const safeCoords = { lat: validLat, lng: validLng };
+
     setCurrentLocationName(locationName);
-    setCurrentCoords(coords);
-    scrapeListingsForLocation(locationName, coords);
+    setCurrentCoords(safeCoords);
+    scrapeListingsForLocation(locationName, safeCoords);
   };
 
   const handleMapClick = (coords: Coordinates) => {
-    setCurrentCoords(coords);
-    scrapeListingsForLocation(currentLocationName, coords);
+    const validLat = typeof coords?.lat === 'number' && !isNaN(coords.lat) && isFinite(coords.lat) ? coords.lat : DEFAULT_CEBU_COORDS.lat;
+    const validLng = typeof coords?.lng === 'number' && !isNaN(coords.lng) && isFinite(coords.lng) ? coords.lng : DEFAULT_CEBU_COORDS.lng;
+    const safeCoords = { lat: validLat, lng: validLng };
+
+    setCurrentCoords(safeCoords);
+    scrapeListingsForLocation(currentLocationName, safeCoords);
   };
 
   const handleAuthSuccess = (signedInUser: UserProfile) => {
+    storageService.setCurrentUser(signedInUser);
     setCurrentUser(signedInUser);
     setListings(storageService.getListings(signedInUser.role, signedInUser.id));
     setSavedListingIds(storageService.getSavedListingIds());
     if (forbiddenState && forbiddenState.requiredRole !== signedInUser.role) {
       setForbiddenState(null);
     }
+    sessionStorage.setItem('bh_role_selected_session', 'true');
+    setShowRoleSplash(false);
     setActiveTab('home');
+    updateBrowserUrl('home');
   };
 
   const handleResetData = () => {
@@ -364,10 +473,13 @@ export default function App() {
   };
 
   const savedListings = listings.filter(l => savedListingIds.includes(l.id));
-  const hostListings = listings.filter(l => l.hostId === currentUser.id);
+  const hostListings = listings.filter(l => 
+    l.hostId === currentUser.id || 
+    (!l.isIllustrativeDemo && (currentUser.role === 'host' || currentUser.isHost))
+  );
 
   return (
-    <div className="min-h-screen bg-[#FAF9F5] text-[#143823] flex flex-col font-sans">
+    <div className="min-h-screen bg-slate-50/70 text-slate-900 flex flex-col font-sans selection:bg-sky-500/20 selection:text-slate-900">
       
       {/* Anti-Scam Advisory Bar */}
       <ScamWarningBanner />
@@ -378,13 +490,17 @@ export default function App() {
         currentUser={currentUser}
         onOpenLocationModal={() => setIsLocationModalOpen(true)}
         onOpenRolePrompt={() => setShowRoleSplash(true)}
+        onLogoClick={() => setShowPlatformSplash(true)}
         onRoleChanged={initiateRoleChangeWithLogout}
         onLogout={handleDirectLogout}
+        onDeleteProfile={handleDeleteProfile}
+        onUpdateUser={handleUpdateUser}
         onOpenScamGuide={() => {}}
+        onOpenAdminPortal={() => navigateToTab('admin')}
       />
 
       {/* Main Content Area */}
-      <main className="flex-1 max-w-5xl w-full mx-auto px-4 py-4 mb-20">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 mb-24">
         
         {forbiddenState ? (
           <AccessDenied
@@ -397,6 +513,19 @@ export default function App() {
               navigateToTab('home');
             }}
             onOpenRoleGuide={() => setIsRbacModalOpen(true)}
+          />
+        ) : (currentUser.role === 'admin' || activeTab === 'admin') ? (
+          /* ======================================================== */
+          /* MUNICIPAL ADMINISTRATOR & VERIFICATION DESK */
+          /* ======================================================== */
+          <AdminApp 
+            onBackToApp={() => {
+              if (currentUser.role === 'admin') {
+                initiateRoleChangeWithLogout('renter');
+              } else {
+                navigateToTab('home');
+              }
+            }} 
           />
         ) : (
           <>
@@ -411,6 +540,8 @@ export default function App() {
                     currentUser={currentUser}
                     hostListings={hostListings}
                     initialSubTab={hostSubTab}
+                    editingListing={editingHostListing}
+                    onClearEditingListing={() => setEditingHostListing(null)}
                     onRefresh={refreshData}
                     onSelectListing={setSelectedListing}
                   />
@@ -424,6 +555,12 @@ export default function App() {
                     onRefresh={refreshData}
                     onSelectListing={setSelectedListing}
                     onOpenCreateWizard={() => {
+                      setEditingHostListing(null);
+                      setHostSubTab('create');
+                      navigateToTab('home');
+                    }}
+                    onEditListing={(listing) => {
+                      setEditingHostListing(listing);
                       setHostSubTab('create');
                       navigateToTab('home');
                     }}
@@ -437,12 +574,15 @@ export default function App() {
                     savedCount={0}
                     onRoleChanged={initiateRoleChangeWithLogout}
                     onLogout={handleDirectLogout}
+                    onDeleteProfile={handleDeleteProfile}
+                    onUpdateUser={handleUpdateUser}
                     onOpenSavedTab={() => {}}
                     onOpenHostDashboard={() => navigateToTab('home')}
-                    onOpenAdminPortal={() => { window.location.href = '/admin.html'; }}
+                    onOpenAdminPortal={() => navigateToTab('admin')}
                     onTriggerSignIn={() => {}}
                     onResetData={handleResetData}
                     onOpenRolePrompt={() => setShowRoleSplash(true)}
+                    onRefresh={refreshData}
                   />
                 )}
               </>
@@ -464,6 +604,7 @@ export default function App() {
                     onToggleSave={handleToggleSave}
                     onSelectListing={setSelectedListing}
                     onNavigateTab={navigateToTab}
+                    onReportListing={handleOpenReportListing}
                   />
                 )}
 
@@ -476,6 +617,7 @@ export default function App() {
                     onOpenLocationModal={() => setIsLocationModalOpen(true)}
                     onToggleSave={handleToggleSave}
                     onSelectListing={setSelectedListing}
+                    onReportListing={handleOpenReportListing}
                   />
                 )}
 
@@ -499,17 +641,20 @@ export default function App() {
                     savedCount={savedListingIds.length}
                     onRoleChanged={initiateRoleChangeWithLogout}
                     onLogout={handleDirectLogout}
+                    onDeleteProfile={handleDeleteProfile}
+                    onUpdateUser={handleUpdateUser}
                     onOpenSavedTab={() => navigateToTab('saved')}
                     onOpenHostDashboard={() => {
                       initiateRoleChangeWithLogout('host');
                     }}
-                    onOpenAdminPortal={() => { window.location.href = '/admin.html'; }}
+                    onOpenAdminPortal={() => navigateToTab('admin')}
                     onTriggerSignIn={() => {
                       setAuthContextText('Sign in to save properties and schedule viewing appointments');
                       setShowAuthModal(true);
                     }}
                     onResetData={handleResetData}
                     onOpenRolePrompt={() => setShowRoleSplash(true)}
+                    onRefresh={refreshData}
                   />
                 )}
               </>
@@ -558,6 +703,19 @@ export default function App() {
         actionContextText={authContextText}
       />
 
+      {/* Third-Party Profile Contact Number Completion Step */}
+      <ContactCompletionModal
+        isOpen={showContactCompletion}
+        user={oauthPendingUser || currentUser}
+        onComplete={(updatedUser) => {
+          setShowContactCompletion(false);
+          setOauthPendingUser(null);
+          setCurrentUser(updatedUser);
+          refreshData();
+        }}
+        onClose={() => setShowContactCompletion(false)}
+      />
+
       {/* RBAC Policy Modal */}
       <RolePermissionsModal
         isOpen={isRbacModalOpen}
@@ -571,8 +729,47 @@ export default function App() {
         isOpen={showRoleSplash}
         currentRole={currentUser.role}
         onSelectRole={handleRoleSelectedFromSplash}
+        onPersonalizedSignIn={(user) => {
+          handleAuthSuccess(user);
+          setShowRoleSplash(false);
+        }}
         onClose={() => setShowRoleSplash(false)}
         canDismiss={!!sessionStorage.getItem('bh_role_selected_session')}
+      />
+
+      {/* Balay-Inn Platform Overview Splash Screen (Triggered by Clicking Logo) */}
+      <PlatformSplashScreen
+        isOpen={showPlatformSplash}
+        onClose={() => setShowPlatformSplash(false)}
+        onOpenAuthModal={() => {
+          setShowPlatformSplash(false);
+          setAuthContextText('Sign in to access verified boarding houses, saved places, and inquiries');
+          setShowAuthModal(true);
+        }}
+        onExploreListings={() => {
+          setShowPlatformSplash(false);
+          setActiveTab('home');
+        }}
+        listings={listings}
+        onSelectListing={setSelectedListing}
+        savedListingIds={savedListingIds}
+        onToggleSave={handleToggleSave}
+        onReportListing={handleOpenReportListing}
+      />
+
+      {/* Renter Report Listing Modal */}
+      <ReportListingModal
+        isOpen={isReportModalOpen}
+        listing={reportingListing}
+        allListings={listings}
+        currentUser={currentUser}
+        onClose={() => {
+          setIsReportModalOpen(false);
+          setReportingListing(null);
+        }}
+        onSuccess={() => {
+          refreshData();
+        }}
       />
 
       {/* Logging Out & Persona Transition Sequence */}

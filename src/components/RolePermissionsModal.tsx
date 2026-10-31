@@ -40,8 +40,8 @@ export const RolePermissionsModal: React.FC<Props> = ({
       role: 'renter' as UserRole,
       title: 'Renter (Maria Santos)',
       subtitle: 'Verified room seeker / tenant account',
-      color: 'border-[#15803D]/30 bg-[#FAF9F5]',
-      badge: 'bg-[#E8F0EC] text-[#15803D] border-[#15803D]',
+      color: 'border-[#4682B4]/30 bg-[#F6F9FB]',
+      badge: 'bg-[#EAF2F8] text-[#4682B4] border-[#4682B4]',
       can: [
         'All Guest search & filter capabilities',
         'Sync saved properties across devices',
@@ -78,19 +78,19 @@ export const RolePermissionsModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs">
-      <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] shadow-2xl border border-[#D2E3D8] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+      <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] shadow-2xl border border-[#CFDEEA] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200">
         
         {/* Header */}
-        <div className="px-5 py-4 border-b border-[#E8F0EC] flex items-center justify-between bg-white shrink-0">
+        <div className="px-5 py-4 border-b border-[#EAF2F8] flex items-center justify-between bg-white shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-[#E8F0EC] text-[#15803D] flex items-center justify-center border border-[#D2E3D8]">
+            <div className="w-9 h-9 rounded-xl bg-[#EAF2F8] text-[#4682B4] flex items-center justify-center border border-[#CFDEEA]">
               <Lock className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="font-extrabold text-base text-[#143823]">
+              <h2 className="font-extrabold text-base text-[#1B365D]">
                 Role-Based Access Control (RBAC)
               </h2>
-              <p className="text-xs text-[#4D6655]">
+              <p className="text-xs text-[#4A6B82]">
                 Strict permission boundaries enforced across BH Finder
               </p>
             </div>
@@ -98,7 +98,7 @@ export const RolePermissionsModal: React.FC<Props> = ({
 
           <button
             onClick={onClose}
-            className="text-xs font-bold text-[#4D6655] hover:text-[#143823] px-2.5 py-1 rounded-xl bg-[#FAF9F5] border border-[#D2E3D8]"
+            className="text-xs font-bold text-[#4A6B82] hover:text-[#1B365D] px-2.5 py-1 rounded-xl bg-[#F6F9FB] border border-[#CFDEEA]"
           >
             Close
           </button>
@@ -106,7 +106,7 @@ export const RolePermissionsModal: React.FC<Props> = ({
 
         {/* Content list */}
         <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
-          <p className="text-xs text-[#2A4736] bg-[#FAF9F5] p-3 rounded-2xl border border-[#D2E3D8]">
+          <p className="text-xs text-[#2A4736] bg-[#F6F9FB] p-3 rounded-2xl border border-[#CFDEEA]">
             <strong>Enforcement Rule:</strong> Renters cannot see or access host dashboards or room bed editing controls. Hosts cannot access moderation tools or approve their own listings. Select any role below to test the active view and verify the boundary restrictions.
           </p>
 
@@ -117,23 +117,23 @@ export const RolePermissionsModal: React.FC<Props> = ({
                 <div
                   key={item.role}
                   className={`p-4 rounded-2xl border transition-all ${item.color} ${
-                    isCurrent ? 'ring-2 ring-[#15803D] shadow-xs' : ''
+                    isCurrent ? 'ring-2 ring-[#4682B4] shadow-xs' : ''
                   }`}
                 >
                   <div className="flex items-center justify-between mb-2.5">
                     <div>
                       <div className="flex items-center gap-2">
-                        <h3 className="font-bold text-sm text-[#143823]">{item.title}</h3>
+                        <h3 className="font-bold text-sm text-[#1B365D]">{item.title}</h3>
                         <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${item.badge}`}>
                           {item.role.toUpperCase()}
                         </span>
                         {isCurrent && (
-                          <span className="text-[10px] font-bold text-[#15803D] bg-white px-2 py-0.5 rounded-full border border-[#15803D]">
+                          <span className="text-[10px] font-bold text-[#4682B4] bg-white px-2 py-0.5 rounded-full border border-[#4682B4]">
                             Active Session
                           </span>
                         )}
                       </div>
-                      <p className="text-[11px] text-[#4D6655] mt-0.5">{item.subtitle}</p>
+                      <p className="text-[11px] text-[#4A6B82] mt-0.5">{item.subtitle}</p>
                     </div>
 
                     {!isCurrent && (
@@ -142,7 +142,7 @@ export const RolePermissionsModal: React.FC<Props> = ({
                           onSelectRole(item.role);
                           onClose();
                         }}
-                        className="py-1.5 px-3 bg-[#143823] hover:bg-[#0D2417] text-white rounded-xl text-xs font-bold shadow-2xs shrink-0"
+                        className="py-1.5 px-3 bg-[#1B365D] hover:bg-[#132846] text-white rounded-xl text-xs font-bold shadow-2xs shrink-0"
                       >
                         Switch to {item.role}
                       </button>
@@ -152,12 +152,12 @@ export const RolePermissionsModal: React.FC<Props> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-1 border-t border-black/5">
                     {/* Allowed */}
                     <div className="space-y-1">
-                      <span className="text-[10px] font-bold text-[#15803D] uppercase tracking-wide block">
+                      <span className="text-[10px] font-bold text-[#4682B4] uppercase tracking-wide block">
                         Authorized Permissions:
                       </span>
                       {item.can.map((c, i) => (
                         <div key={i} className="flex items-start gap-1.5 text-[#2A4736] text-[11px]">
-                          <Check className="w-3.5 h-3.5 text-[#15803D] shrink-0 mt-0.5" />
+                          <Check className="w-3.5 h-3.5 text-[#4682B4] shrink-0 mt-0.5" />
                           <span>{c}</span>
                         </div>
                       ))}
@@ -183,10 +183,10 @@ export const RolePermissionsModal: React.FC<Props> = ({
         </div>
 
         {/* Footer */}
-        <div className="p-3 bg-[#FAF9F5] border-t border-[#E8F0EC] flex justify-end shrink-0">
+        <div className="p-3 bg-[#F6F9FB] border-t border-[#EAF2F8] flex justify-end shrink-0">
           <button
             onClick={onClose}
-            className="py-2 px-5 bg-[#143823] text-white rounded-2xl text-xs font-bold"
+            className="py-2 px-5 bg-[#1B365D] text-white rounded-2xl text-xs font-bold"
           >
             Done
           </button>

@@ -43,10 +43,10 @@ export const AccessDenied: React.FC<Props> = ({
           <span className="text-[11px] font-black uppercase tracking-wider text-red-700 bg-red-100/70 px-3 py-1 rounded-full border border-red-300">
             RBAC Access Control Enforcement
           </span>
-          <h2 className="text-xl sm:text-2xl font-black text-[#143823] mt-2.5">
+          <h2 className="text-xl sm:text-2xl font-black text-[#1B365D] mt-2.5">
             {isHostRequired ? 'Host Property Dashboard Restricted' : 'Admin & Moderation Portal Restricted'}
           </h2>
-          <p className="text-xs sm:text-sm text-[#4D6655] mt-1.5 max-w-lg leading-relaxed">
+          <p className="text-xs sm:text-sm text-[#4A6B82] mt-1.5 max-w-lg leading-relaxed">
             {isHostRequired
               ? 'The Host Dashboard contains sensitive room bed management and tenant booking controls reserved exclusively for verified property landlords.'
               : 'The Admin Center contains confidential landlord title deeds, Philippine IDs, and municipal audit tools reserved exclusively for platform moderators.'}
@@ -55,15 +55,15 @@ export const AccessDenied: React.FC<Props> = ({
       </div>
 
       {/* Role State Diagnostic Table */}
-      <div className="p-4 sm:p-5 bg-[#FAF9F5] rounded-2xl border border-[#D2E3D8] space-y-3 text-xs">
-        <div className="flex items-center justify-between pb-2.5 border-b border-[#E8F0EC]">
+      <div className="p-4 sm:p-5 bg-[#F6F9FB] rounded-2xl border border-[#CFDEEA] space-y-3 text-xs">
+        <div className="flex items-center justify-between pb-2.5 border-b border-[#EAF2F8]">
           <div>
             <span className="text-[#8C9E92] text-[10px] font-bold uppercase tracking-wider block">
               Active User Role
             </span>
-            <span className="font-extrabold capitalize text-sm text-[#143823] flex items-center gap-1.5 mt-0.5">
+            <span className="font-extrabold capitalize text-sm text-[#1B365D] flex items-center gap-1.5 mt-0.5">
               <span className={`w-2.5 h-2.5 rounded-full ${
-                currentRole === 'admin' ? 'bg-purple-600' : currentRole === 'host' ? 'bg-blue-600' : currentRole === 'renter' ? 'bg-[#15803D]' : 'bg-gray-500'
+                currentRole === 'admin' ? 'bg-purple-600' : currentRole === 'host' ? 'bg-blue-600' : currentRole === 'renter' ? 'bg-[#4682B4]' : 'bg-gray-500'
               }`} />
               {currentRole}
             </span>
@@ -89,7 +89,7 @@ export const AccessDenied: React.FC<Props> = ({
           </div>
 
           <div className="flex items-start gap-2.5">
-            <CheckCircle2 className="w-4 h-4 text-[#15803D] shrink-0 mt-0.5" />
+            <CheckCircle2 className="w-4 h-4 text-[#4682B4] shrink-0 mt-0.5" />
             <span>
               <strong>Safe Sandbox Guarantee:</strong> No tenant data was modified or compromised. You have been placed into this secure barrier to safeguard landlord privacy and property integrity.
             </span>
@@ -109,7 +109,7 @@ export const AccessDenied: React.FC<Props> = ({
             }`}
           >
             {isHostRequired ? (
-              <Building className="w-4 h-4 text-[#22C55E]" />
+              <Building className="w-4 h-4 text-[#5B9BD5]" />
             ) : (
               <Shield className="w-4 h-4 text-purple-300" />
             )}
@@ -119,7 +119,7 @@ export const AccessDenied: React.FC<Props> = ({
 
         <button
           onClick={onGoHome}
-          className="w-full py-3 px-4 bg-[#143823] hover:bg-[#0D2417] text-white rounded-2xl font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors"
+          className="w-full py-3 px-4 bg-[#1B365D] hover:bg-[#132846] text-white rounded-2xl font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors"
         >
           <ArrowLeft className="w-4 h-4" />
           Return to Boarding House Search (Home)
@@ -128,9 +128,9 @@ export const AccessDenied: React.FC<Props> = ({
         {onOpenRoleGuide && (
           <button
             onClick={onOpenRoleGuide}
-            className="w-full py-2.5 px-4 bg-[#FAF9F5] hover:bg-[#E8F0EC] text-[#2A4736] rounded-2xl border border-[#D2E3D8] font-semibold text-xs flex items-center justify-center gap-2 transition-colors"
+            className="w-full py-2.5 px-4 bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#2A4736] rounded-2xl border border-[#CFDEEA] font-semibold text-xs flex items-center justify-center gap-2 transition-colors"
           >
-            <Info className="w-4 h-4 text-[#15803D]" />
+            <Info className="w-4 h-4 text-[#4682B4]" />
             View Role-Based Access Control (RBAC) Matrix
           </button>
         )}

@@ -1,5 +1,5 @@
 {
-  "name": "BH Finder - Boarding House Finder",
+  "name": "BalayINN- Boarding House Finder",
   "description": "Find verified boarding houses, dorms, and bedspaces in Pajo, Lapu-Lapu City, Cebu and beyond.",
   "requestFramePermissions": [
     "geolocation"

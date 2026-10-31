@@ -5,12 +5,17 @@ import { Coordinates } from '../types';
  * using the Haversine formula. Returns distance in kilometers (km).
  */
 export function calculateDistanceKm(coord1: Coordinates, coord2: Coordinates): number {
+  const c1Lat = typeof coord1?.lat === 'number' && !isNaN(coord1.lat) ? coord1.lat : 10.3157;
+  const c1Lng = typeof coord1?.lng === 'number' && !isNaN(coord1.lng) ? coord1.lng : 123.8854;
+  const c2Lat = typeof coord2?.lat === 'number' && !isNaN(coord2.lat) ? coord2.lat : 10.3157;
+  const c2Lng = typeof coord2?.lng === 'number' && !isNaN(coord2.lng) ? coord2.lng : 123.8854;
+
   const R = 6371; // Earth's radius in kilometers
-  const dLat = toRad(coord2.lat - coord1.lat);
-  const dLon = toRad(coord2.lng - coord1.lng);
+  const dLat = toRad(c2Lat - c1Lat);
+  const dLon = toRad(c2Lng - c1Lng);
   
-  const lat1 = toRad(coord1.lat);
-  const lat2 = toRad(coord2.lat);
+  const lat1 = toRad(c1Lat);
+  const lat2 = toRad(c2Lat);
 
   const a = 
     Math.sin(dLat / 2) * Math.sin(dLat / 2) +
@@ -27,7 +32,7 @@ function toRad(degrees: number): number {
 }
 
 export function formatDistance(distanceKm: number | null | undefined): string {
-  if (distanceKm === null || distanceKm === undefined) return '';
+  if (distanceKm === null || distanceKm === undefined || isNaN(distanceKm)) return '';
   if (distanceKm < 1) {
     return `${Math.round(distanceKm * 1000)} m away`;
   }
@@ -121,13 +126,17 @@ export async function geocodeVisayasLocation(query: string): Promise<{ name: str
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data) && data.length > 0) {
-        return {
-          name: query.trim(),
-          coords: {
-            lat: parseFloat(data[0].lat),
-            lng: parseFloat(data[0].lon),
-          },
-        };
+        const parsedLat = parseFloat(data[0].lat);
+        const parsedLng = parseFloat(data[0].lon);
+        if (!isNaN(parsedLat) && !isNaN(parsedLng) && isFinite(parsedLat) && isFinite(parsedLng)) {
+          return {
+            name: query.trim(),
+            coords: {
+              lat: parsedLat,
+              lng: parsedLng,
+            },
+          };
+        }
       }
     }
   } catch (err) {

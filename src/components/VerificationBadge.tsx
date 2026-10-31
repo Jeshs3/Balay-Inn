@@ -57,12 +57,12 @@ export const VerificationBadge: React.FC<Props> = ({ verifications, compact = fa
             e.stopPropagation();
             setShowModal(true);
           }}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#E8F0EC] hover:bg-[#D6E5DC] text-[#143823] text-xs font-medium transition-colors border border-[#D2E3D8]"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#EAF2F8] hover:bg-[#D6E5DC] text-[#1B365D] text-xs font-medium transition-colors border border-[#CFDEEA]"
           title="Click to view verified checks"
         >
-          <ShieldCheck className="w-3.5 h-3.5 text-[#15803D]" />
+          <ShieldCheck className="w-3.5 h-3.5 text-[#4682B4]" />
           <span>{completedCount}/4 Checks</span>
-          <Info className="w-3 h-3 text-[#4D6655] opacity-70" />
+          <Info className="w-3 h-3 text-[#4A6B82] opacity-70" />
         </button>
 
         {showModal && (
@@ -77,17 +77,17 @@ export const VerificationBadge: React.FC<Props> = ({ verifications, compact = fa
   }
 
   return (
-    <div className="bg-[#F3F7F4] border border-[#D2E3D8] rounded-2xl p-3.5">
+    <div className="bg-[#F3F7F4] border border-[#CFDEEA] rounded-2xl p-3.5">
       <div className="flex items-center justify-between mb-2.5">
         <div className="flex items-center gap-1.5">
-          <ShieldCheck className="w-4 h-4 text-[#15803D]" />
-          <h4 className="text-xs font-bold text-[#143823] uppercase tracking-wider">
+          <ShieldCheck className="w-4 h-4 text-[#4682B4]" />
+          <h4 className="text-xs font-bold text-[#1B365D] uppercase tracking-wider">
             Verified Checks ({completedCount} of 4 Completed)
           </h4>
         </div>
         <button
           onClick={() => setShowModal(true)}
-          className="text-[11px] text-[#15803D] hover:underline font-semibold flex items-center gap-1"
+          className="text-[11px] text-[#4682B4] hover:underline font-semibold flex items-center gap-1"
         >
           Check Details <Info className="w-3 h-3" />
         </button>
@@ -101,18 +101,18 @@ export const VerificationBadge: React.FC<Props> = ({ verifications, compact = fa
               key={item.key}
               className={`flex items-center gap-2 p-2 rounded-xl text-xs ${
                 item.completed
-                  ? 'bg-white border border-[#D2E3D8] text-[#143823]'
-                  : 'bg-white/50 border border-dashed border-[#D2E3D8] text-[#8C9E92]'
+                  ? 'bg-white border border-[#CFDEEA] text-[#1B365D]'
+                  : 'bg-white/50 border border-dashed border-[#CFDEEA] text-[#8C9E92]'
               }`}
             >
-              <div className={`p-1 rounded-lg ${item.completed ? 'bg-[#E8F0EC] text-[#15803D]' : 'bg-gray-100 text-gray-400'}`}>
+              <div className={`p-1 rounded-lg ${item.completed ? 'bg-[#EAF2F8] text-[#4682B4]' : 'bg-gray-100 text-gray-400'}`}>
                 <Icon className="w-3.5 h-3.5" />
               </div>
               <div className="min-w-0">
                 <p className="font-semibold truncate text-[11px] leading-tight">
                   {item.label}
                 </p>
-                <p className="text-[10px] text-[#4D6655] truncate">
+                <p className="text-[10px] text-[#4A6B82] truncate">
                   {item.completed ? 'Verified' : 'Pending'}
                 </p>
               </div>
@@ -121,7 +121,7 @@ export const VerificationBadge: React.FC<Props> = ({ verifications, compact = fa
         })}
       </div>
 
-      <p className="mt-2 text-[10px] text-[#4D6655] italic">
+      <p className="mt-2 text-[10px] text-[#4A6B82] italic">
         * Badges confirm specific factual reviews by admin. They do not constitute an endorsement or a 100% guarantee of personal safety. Always inspect in person.
       </p>
 
@@ -147,22 +147,22 @@ const VerificationModal: React.FC<{
       onClick={onClose}
     >
       <div 
-        className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-[#D2E3D8] animate-in fade-in zoom-in-95 duration-200"
+        className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-[#CFDEEA] animate-in fade-in zoom-in-95 duration-200"
         onClick={e => e.stopPropagation()}
       >
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-2xl bg-[#E8F0EC] text-[#15803D] flex items-center justify-center">
+            <div className="w-10 h-10 rounded-2xl bg-[#EAF2F8] text-[#4682B4] flex items-center justify-center">
               <ShieldCheck className="w-6 h-6" />
             </div>
             <div>
-              <h3 className="font-bold text-base text-[#143823]">Verification Audit Breakdown</h3>
-              <p className="text-xs text-[#4D6655]">Independent administrative checks</p>
+              <h3 className="font-bold text-base text-[#1B365D]">Verification Audit Breakdown</h3>
+              <p className="text-xs text-[#4A6B82]">Independent administrative checks</p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-full hover:bg-[#F3F7F4] text-[#4D6655]"
+            className="p-1.5 rounded-full hover:bg-[#F3F7F4] text-[#4A6B82]"
           >
             <X className="w-5 h-5" />
           </button>
@@ -175,21 +175,21 @@ const VerificationModal: React.FC<{
               <div 
                 key={c.key} 
                 className={`p-3 rounded-2xl border ${
-                  c.completed ? 'bg-[#FAF9F5] border-[#D2E3D8]' : 'bg-gray-50 border-gray-200 opacity-60'
+                  c.completed ? 'bg-[#F6F9FB] border-[#CFDEEA]' : 'bg-gray-50 border-gray-200 opacity-60'
                 }`}
               >
                 <div className="flex items-center gap-2 mb-1">
-                  <div className={`p-1.5 rounded-xl ${c.completed ? 'bg-[#E8F0EC] text-[#15803D]' : 'bg-gray-200 text-gray-400'}`}>
+                  <div className={`p-1.5 rounded-xl ${c.completed ? 'bg-[#EAF2F8] text-[#4682B4]' : 'bg-gray-200 text-gray-400'}`}>
                     <Icon className="w-4 h-4" />
                   </div>
-                  <h4 className="font-bold text-xs text-[#143823]">{c.label}</h4>
+                  <h4 className="font-bold text-xs text-[#1B365D]">{c.label}</h4>
                   <span className={`ml-auto text-[10px] font-bold px-2 py-0.5 rounded-full ${
                     c.completed ? 'bg-[#DCFCE7] text-[#166534]' : 'bg-gray-200 text-gray-600'
                   }`}>
                     {c.completed ? 'COMPLETED' : 'PENDING'}
                   </span>
                 </div>
-                <p className="text-xs text-[#4D6655] pl-8">{c.desc}</p>
+                <p className="text-xs text-[#4A6B82] pl-8">{c.desc}</p>
               </div>
             );
           })}
@@ -200,7 +200,7 @@ const VerificationModal: React.FC<{
         </div>
 
         {verifications.verifiedBy && (
-          <div className="mt-3 text-[11px] text-[#4D6655] text-right">
+          <div className="mt-3 text-[11px] text-[#4A6B82] text-right">
             Verified by: <strong>{verifications.verifiedBy}</strong>
             {verifications.lastVerifiedAt && ` on ${new Date(verifications.lastVerifiedAt).toLocaleDateString()}`}
           </div>
@@ -208,7 +208,7 @@ const VerificationModal: React.FC<{
 
         <button
           onClick={onClose}
-          className="mt-4 w-full py-2.5 bg-[#143823] hover:bg-[#0D2417] text-white rounded-2xl font-semibold text-xs transition-colors"
+          className="mt-4 w-full py-2.5 bg-[#1B365D] hover:bg-[#132846] text-white rounded-2xl font-semibold text-xs transition-colors"
         >
           Close
         </button>

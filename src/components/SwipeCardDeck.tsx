@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { 
-  Heart, X, ArrowRight, ArrowLeft, LayoutList, 
-  Layers, MapPin, Bed, Info, ExternalLink, Sparkles 
+  Heart, X, ArrowRight, LayoutList, 
+  Layers, Bed, Info, ExternalLink, Sparkles 
 } from 'lucide-react';
 import { BoardingHouseListing, UserProfile } from '../types';
 import { ListingCard } from './ListingCard';
@@ -53,19 +53,19 @@ export const SwipeCardDeck: React.FC<Props> = ({
 
   if (savedListings.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center p-8 text-center min-h-[50vh] space-y-4">
-        <div className="w-16 h-16 rounded-3xl bg-[#E8F0EC] text-[#15803D] flex items-center justify-center">
+      <div className="flex flex-col items-center justify-center p-12 text-center min-h-[50vh] space-y-4 bg-white rounded-3xl border border-slate-200/80 shadow-xs max-w-xl mx-auto my-6">
+        <div className="w-16 h-16 rounded-3xl bg-rose-50 text-rose-500 flex items-center justify-center shadow-xs">
           <Heart className="w-8 h-8" />
         </div>
         <div className="space-y-1 max-w-sm">
-          <h3 className="font-bold text-lg text-[#143823]">No Saved Boarding Houses Yet</h3>
-          <p className="text-xs text-[#4D6655] leading-relaxed">
-            Tap the heart icon on any boarding house in Pajo or Lapu-Lapu City to save it here for quick viewing comparison.
+          <h3 className="font-extrabold text-xl text-slate-900 font-poppins">No Saved Places Yet</h3>
+          <p className="text-xs text-slate-500 leading-relaxed">
+            Tap the heart icon on any boarding house listing to save it here for quick comparison and easy viewing appointments.
           </p>
         </div>
         <button
           onClick={onOpenLibrary}
-          className="px-6 py-3 bg-[#143823] hover:bg-[#0D2417] text-white rounded-2xl font-bold text-xs shadow-md transition-colors"
+          className="px-6 py-3 bg-slate-900 hover:bg-slate-800 text-white rounded-2xl font-bold text-xs shadow-sm transition-all cursor-pointer font-poppins"
         >
           Explore Boarding Houses
         </button>
@@ -74,85 +74,85 @@ export const SwipeCardDeck: React.FC<Props> = ({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {/* Header controls & Guest Sync Notification */}
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="font-extrabold text-xl text-[#143823] tracking-tight">Saved Places</h2>
-          <p className="text-xs text-[#4D6655]">
+          <h2 className="font-extrabold text-2xl text-slate-900 tracking-tight font-poppins">Saved Places</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
             {savedListings.length} {savedListings.length === 1 ? 'place' : 'places'} bookmarked
           </p>
         </div>
 
-        {/* View Switcher: Card Deck vs List View for accessibility */}
-        <div className="flex items-center p-1 bg-white border border-[#D2E3D8] rounded-2xl shadow-2xs">
+        {/* View Switcher: Card Deck vs List View */}
+        <div className="flex items-center p-1 bg-slate-100 rounded-xl">
           <button
             onClick={() => setViewMode('deck')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
               viewMode === 'deck'
-                ? 'bg-[#143823] text-white shadow-xs'
-                : 'text-[#4D6655] hover:text-[#143823]'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-500 hover:text-slate-900'
             }`}
             title="Card Deck View"
           >
             <Layers className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Card Deck</span>
+            <span className="hidden sm:inline">Deck</span>
           </button>
           <button
             onClick={() => setViewMode('list')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
               viewMode === 'list'
-                ? 'bg-[#143823] text-white shadow-xs'
-                : 'text-[#4D6655] hover:text-[#143823]'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-500 hover:text-slate-900'
             }`}
-            title="Accessible List View"
+            title="Grid List View"
           >
             <LayoutList className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">List View</span>
+            <span className="hidden sm:inline">Grid</span>
           </button>
         </div>
       </div>
 
       {/* Guest sync prompt banner */}
       {currentUser.role === 'guest' && (
-        <div className="p-3 bg-[#FAF9F5] rounded-2xl border border-[#D2E3D8] flex items-center justify-between gap-3 shadow-2xs">
+        <div className="p-3.5 bg-sky-50/70 rounded-2xl border border-sky-100 flex items-center justify-between gap-3 shadow-2xs">
           <div className="flex items-center gap-2 min-w-0">
-            <Sparkles className="w-4 h-4 text-[#15803D] shrink-0" />
-            <p className="text-xs text-[#2A4736] truncate">
-              <strong>Guest mode:</strong> Saved locally on this device.
+            <Sparkles className="w-4 h-4 text-sky-600 shrink-0" />
+            <p className="text-xs text-slate-700 truncate">
+              <strong>Guest mode:</strong> Saved on this device. Sign in to access your list anywhere.
             </p>
           </div>
           <button
             onClick={onTriggerSignIn}
-            className="text-xs font-bold text-[#15803D] bg-[#E8F0EC] hover:bg-[#D6E5DC] px-3 py-1.5 rounded-xl shrink-0 transition-colors"
+            className="text-xs font-bold text-sky-700 bg-white hover:bg-sky-50 px-3.5 py-1.5 rounded-xl shrink-0 transition-colors border border-sky-200 cursor-pointer"
           >
-            Sign in to sync
+            Sign In to Sync
           </button>
         </div>
       )}
 
       {/* Mode 1: Swipe Card Deck */}
       {viewMode === 'deck' && activeListing && (
-        <div className="flex flex-col items-center">
+        <div className="flex flex-col items-center pt-2">
           {/* Deck Counter */}
-          <div className="text-xs font-semibold text-[#8C9E92] mb-2">
+          <div className="text-xs font-medium text-slate-400 mb-3">
             Card {currentIndex + 1} of {savedListings.length}
           </div>
 
           {/* Swipe Card Canvas */}
           <div className="relative w-full max-w-sm">
-            {/* Visual background card stack illusion */}
+            {/* Background card stack illusion */}
             {savedListings.length > 1 && (
-              <div className="absolute inset-0 bg-[#E8F0EC] rounded-3xl transform rotate-2 translate-y-2 opacity-60 pointer-events-none border border-[#D2E3D8]"></div>
+              <div className="absolute inset-0 bg-slate-200/60 rounded-3xl transform rotate-2 translate-y-2 opacity-60 pointer-events-none border border-slate-200" />
             )}
             {savedListings.length > 2 && (
-              <div className="absolute inset-0 bg-[#D6E5DC] rounded-3xl transform -rotate-2 translate-y-4 opacity-40 pointer-events-none border border-[#CBD5E1]"></div>
+              <div className="absolute inset-0 bg-slate-100 rounded-3xl transform -rotate-2 translate-y-4 opacity-40 pointer-events-none border border-slate-200" />
             )}
 
             {/* Active Card */}
             <div
               onClick={() => onSelectListing(activeListing)}
-              className={`relative bg-white rounded-3xl overflow-hidden border-2 border-[#D2E3D8] shadow-lg cursor-pointer transition-all duration-200 transform ${
+              className={`relative bg-white rounded-3xl overflow-hidden border border-slate-200/90 shadow-xl shadow-slate-900/5 cursor-pointer transition-all duration-300 transform ${
                 swipeFeedback === 'kept'
                   ? 'translate-x-8 opacity-70 rotate-3'
                   : swipeFeedback === 'skipped'
@@ -161,46 +161,46 @@ export const SwipeCardDeck: React.FC<Props> = ({
               }`}
             >
               {/* Photo */}
-              <div className="relative aspect-4/3 w-full overflow-hidden bg-gray-100">
+              <div className="relative aspect-4/3 w-full overflow-hidden bg-slate-100">
                 <img
                   src={activeListing.photos[0]}
                   alt={activeListing.title}
                   className="w-full h-full object-cover"
                 />
-                <div className="absolute top-3 right-3 bg-black/60 backdrop-blur-xs text-white text-xs px-2.5 py-1 rounded-full flex items-center gap-1">
-                  <Heart className="w-3.5 h-3.5 fill-[#EF4444] text-[#EF4444]" />
-                  Saved
+                <div className="absolute top-3 right-3 bg-black/60 backdrop-blur-md text-white text-xs px-2.5 py-1 rounded-full flex items-center gap-1 font-medium">
+                  <Heart className="w-3.5 h-3.5 fill-rose-500 text-rose-500" />
+                  <span>Saved</span>
                 </div>
-                <div className="absolute bottom-3 left-3 bg-[#143823]/90 backdrop-blur-xs text-white text-xs px-3 py-1 rounded-full font-bold flex items-center gap-1.5 border border-[#22C55E]/40">
-                  <Bed className="w-3.5 h-3.5 text-[#22C55E]" />
-                  {activeListing.totalAvailableBeds} beds available
+                <div className="absolute bottom-3 left-3 bg-slate-900/90 backdrop-blur-md text-white text-xs px-3 py-1 rounded-full font-bold flex items-center gap-1.5 border border-emerald-400/30">
+                  <Bed className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>{activeListing.totalAvailableBeds} beds available</span>
                 </div>
               </div>
 
               {/* Info */}
-              <div className="p-4 space-y-2.5">
-                <div className="flex items-baseline justify-between">
-                  <span className="text-2xl font-extrabold text-[#143823]">
+              <div className="p-5 space-y-3">
+                <div className="flex items-baseline justify-between font-poppins">
+                  <span className="text-2xl font-extrabold text-slate-900">
                     ₱{activeListing.minMonthlyRent.toLocaleString()}
-                    <span className="text-xs font-normal text-[#4D6655]">/mo</span>
+                    <span className="text-xs font-normal text-slate-500">/mo</span>
                   </span>
-                  <span className="text-xs font-medium text-[#15803D] bg-[#E8F0EC] px-2 py-0.5 rounded-full">
+                  <span className="text-xs font-semibold text-slate-600 bg-slate-100 px-2.5 py-0.5 rounded-lg">
                     {activeListing.barangay}, {activeListing.city}
                   </span>
                 </div>
 
-                <h3 className="font-bold text-base text-[#143823] line-clamp-1">
+                <h3 className="font-bold text-base text-slate-900 line-clamp-1 font-poppins">
                   {activeListing.title}
                 </h3>
 
-                <p className="text-xs text-[#2A4736] line-clamp-2 leading-relaxed">
+                <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
                   {activeListing.shortDescription}
                 </p>
 
                 <VerificationBadge verifications={activeListing.verifications} compact />
 
-                <div className="pt-2 text-center text-xs font-bold text-[#15803D] flex items-center justify-center gap-1">
-                  <span>Tap anywhere on card to view full details</span>
+                <div className="pt-2 text-center text-xs font-bold text-sky-700 flex items-center justify-center gap-1.5">
+                  <span>View Full Details &amp; Schedule Visit</span>
                   <ExternalLink className="w-3.5 h-3.5" />
                 </div>
               </div>
@@ -208,39 +208,39 @@ export const SwipeCardDeck: React.FC<Props> = ({
           </div>
 
           {/* Swipe / Action Buttons */}
-          <div className="flex items-center justify-center gap-4 mt-5">
+          <div className="flex items-center justify-center gap-5 mt-6">
             <button
               onClick={handleRemoveCurrent}
-              className="w-13 h-13 rounded-full bg-white hover:bg-red-50 text-red-600 border border-red-200 shadow-md flex items-center justify-center transition-transform active:scale-90"
+              className="w-12 h-12 rounded-full bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 border border-slate-200 shadow-sm flex items-center justify-center transition-all active:scale-90 cursor-pointer"
               title="Remove from saved"
               aria-label="Remove from saved"
             >
-              <X className="w-6 h-6" />
+              <X className="w-5 h-5" />
             </button>
 
             <button
               onClick={() => onSelectListing(activeListing)}
-              className="px-5 py-3 rounded-2xl bg-[#143823] hover:bg-[#0D2417] text-white font-bold text-xs shadow-md transition-transform active:scale-95 flex items-center gap-2"
+              className="px-6 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md transition-all active:scale-95 flex items-center gap-2 cursor-pointer font-poppins"
             >
               <span>View Details</span>
-              <Info className="w-4 h-4 text-[#22C55E]" />
+              <Info className="w-4 h-4 text-sky-400" />
             </button>
 
             <button
               onClick={handleNext}
-              className="w-13 h-13 rounded-full bg-white hover:bg-[#E8F0EC] text-[#15803D] border border-[#D2E3D8] shadow-md flex items-center justify-center transition-transform active:scale-90"
+              className="w-12 h-12 rounded-full bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 shadow-sm flex items-center justify-center transition-all active:scale-90 cursor-pointer"
               title="Next card in deck"
               aria-label="Next card"
             >
-              <ArrowRight className="w-6 h-6" />
+              <ArrowRight className="w-5 h-5" />
             </button>
           </div>
         </div>
       )}
 
-      {/* Mode 2: Accessible Grid/List View */}
+      {/* Mode 2: Grid View */}
       {viewMode === 'list' && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {savedListings.map((listing) => (
             <ListingCard
               key={listing.id}

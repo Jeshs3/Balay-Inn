@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { BoardingHouseListing, UserProfile, ListingReport, AuditLog } from '../types';
 import { storageService } from '../services/storage';
+import { formatCapitalizedName } from '../utils/nameFormatter';
 
 interface Props {
   currentUser: UserProfile;
@@ -33,7 +34,7 @@ export const AdminPortal: React.FC<Props> = ({
   const [reviewNote, setReviewNote] = useState('');
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
 
-  const pendingListings = allListings.filter(l => l.status === 'pending_verification');
+  const pendingListings = allListings.filter(l => l.status === 'unverified' || l.status === 'pending_verification' || l.status === 'draft');
   const pendingReports = reports.filter(r => r.status === 'pending_review');
 
   const handleOpenReview = (listing: BoardingHouseListing) => {
@@ -45,11 +46,11 @@ export const AdminPortal: React.FC<Props> = ({
     setReviewNote('');
   };
 
-  const handleDecideVerification = (decision: 'approve' | 'needs_changes' | 'suspend') => {
+  const handleDecideVerification = async (decision: 'approve' | 'needs_changes' | 'suspend') => {
     if (!selectedReviewListing) return;
 
     try {
-      storageService.adminDecideVerification(
+      await storageService.adminDecideVerification(
         selectedReviewListing.id,
         {
           hostIdentity: checkIdentity,
@@ -66,13 +67,14 @@ export const AdminPortal: React.FC<Props> = ({
 
       setActionFeedback(
         decision === 'approve'
-          ? `Approved "${selectedReviewListing.title}"! It is now published in public search and on the map.`
+          ? `Approved "${selectedReviewListing.title}"! Status changed to Approved / Verified & published live.`
           : decision === 'needs_changes'
           ? `Requested revisions for "${selectedReviewListing.title}". Host will be notified.`
           : `Suspended "${selectedReviewListing.title}".`
       );
 
       setSelectedReviewListing(null);
+      await storageService.refreshListingsFromSupabase();
       setAuditLogs(storageService.getAuditLogs(currentUser.role));
       setTimeout(() => setActionFeedback(null), 4000);
       onRefresh();
@@ -104,39 +106,39 @@ export const AdminPortal: React.FC<Props> = ({
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="bg-[#143823] text-white p-5 rounded-3xl shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="bg-[#1B365D] text-white p-5 rounded-3xl shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
-            <ShieldCheck className="w-6 h-6 text-[#22C55E]" />
+            <ShieldCheck className="w-6 h-6 text-[#5B9BD5]" />
             <h2 className="font-extrabold text-xl">Moderator &amp; Trust Control Center</h2>
           </div>
-          <p className="text-xs text-[#D2E3D8] mt-1">
+          <p className="text-xs text-[#CFDEEA] mt-1">
             Pajo, Lapu-Lapu City Boarding House Verification &amp; Anti-Fraud Desk
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           <span className="text-xs bg-white/10 px-3 py-1.5 rounded-full border border-white/20 font-semibold">
-            Admin: {currentUser.name}
+            Admin: {formatCapitalizedName(currentUser.name)}
           </span>
         </div>
       </div>
 
       {actionFeedback && (
-        <div className="p-3 bg-[#E8F0EC] border border-[#15803D] rounded-2xl text-xs text-[#143823] font-semibold flex items-center gap-2 animate-in fade-in">
-          <CheckCircle2 className="w-4 h-4 text-[#15803D] shrink-0" />
+        <div className="p-3 bg-[#EAF2F8] border border-[#4682B4] rounded-2xl text-xs text-[#1B365D] font-semibold flex items-center gap-2 animate-in fade-in">
+          <CheckCircle2 className="w-4 h-4 text-[#4682B4] shrink-0" />
           <span>{actionFeedback}</span>
         </div>
       )}
 
       {/* Tabs */}
-      <div className="flex items-center gap-2 border-b border-[#D2E3D8] pb-1 overflow-x-auto">
+      <div className="flex items-center gap-2 border-b border-[#CFDEEA] pb-1 overflow-x-auto">
         <button
           onClick={() => setActiveTab('verifications')}
           className={`py-2 px-4 rounded-xl text-xs font-bold transition-colors whitespace-nowrap ${
             activeTab === 'verifications'
-              ? 'bg-[#143823] text-white shadow-xs'
-              : 'text-[#4D6655] hover:bg-[#FAF9F5]'
+              ? 'bg-[#1B365D] text-white shadow-xs'
+              : 'text-[#4A6B82] hover:bg-[#F6F9FB]'
           }`}
         >
           Pending Verifications ({pendingListings.length})
@@ -145,8 +147,8 @@ export const AdminPortal: React.FC<Props> = ({
           onClick={() => setActiveTab('reports')}
           className={`py-2 px-4 rounded-xl text-xs font-bold transition-colors whitespace-nowrap ${
             activeTab === 'reports'
-              ? 'bg-[#143823] text-white shadow-xs'
-              : 'text-[#4D6655] hover:bg-[#FAF9F5]'
+              ? 'bg-[#1B365D] text-white shadow-xs'
+              : 'text-[#4A6B82] hover:bg-[#F6F9FB]'
           }`}
         >
           Reports Queue ({pendingReports.length})
@@ -155,8 +157,8 @@ export const AdminPortal: React.FC<Props> = ({
           onClick={() => setActiveTab('all_listings')}
           className={`py-2 px-4 rounded-xl text-xs font-bold transition-colors whitespace-nowrap ${
             activeTab === 'all_listings'
-              ? 'bg-[#143823] text-white shadow-xs'
-              : 'text-[#4D6655] hover:bg-[#FAF9F5]'
+              ? 'bg-[#1B365D] text-white shadow-xs'
+              : 'text-[#4A6B82] hover:bg-[#F6F9FB]'
           }`}
         >
           All Listings ({allListings.length})
@@ -168,8 +170,8 @@ export const AdminPortal: React.FC<Props> = ({
           }}
           className={`py-2 px-4 rounded-xl text-xs font-bold transition-colors whitespace-nowrap ${
             activeTab === 'audit'
-              ? 'bg-[#143823] text-white shadow-xs'
-              : 'text-[#4D6655] hover:bg-[#FAF9F5]'
+              ? 'bg-[#1B365D] text-white shadow-xs'
+              : 'text-[#4A6B82] hover:bg-[#F6F9FB]'
           }`}
         >
           Audit Log ({auditLogs.length})
@@ -180,10 +182,10 @@ export const AdminPortal: React.FC<Props> = ({
       {activeTab === 'verifications' && (
         <div className="space-y-4">
           {pendingListings.length === 0 ? (
-            <div className="p-8 bg-white rounded-3xl border border-[#D2E3D8] text-center space-y-2">
-              <CheckCircle2 className="w-10 h-10 text-[#15803D] mx-auto" />
-              <h3 className="font-bold text-base text-[#143823]">All Clear! Verification Queue Empty</h3>
-              <p className="text-xs text-[#4D6655]">
+            <div className="p-8 bg-white rounded-3xl border border-[#CFDEEA] text-center space-y-2">
+              <CheckCircle2 className="w-10 h-10 text-[#4682B4] mx-auto" />
+              <h3 className="font-bold text-base text-[#1B365D]">All Clear! Verification Queue Empty</h3>
+              <p className="text-xs text-[#4A6B82]">
                 No boarding houses currently awaiting administrative review. New host submissions will appear here.
               </p>
             </div>
@@ -193,12 +195,12 @@ export const AdminPortal: React.FC<Props> = ({
                 key={listing.id}
                 className="p-5 bg-white rounded-3xl border-2 border-[#FCD34D] shadow-xs space-y-4"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E8F0EC] pb-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAF2F8] pb-3">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-extrabold px-3 py-1 rounded-full bg-[#FEF3C7] text-[#92400E] border border-[#FCD34D] uppercase">
                       Action Required: Pending Verification
                     </span>
-                    <span className="text-xs text-[#4D6655]">
+                    <span className="text-xs text-[#4A6B82]">
                       Submitted by: <strong>{listing.hostName}</strong> ({listing.hostPhone})
                     </span>
                   </div>
@@ -209,11 +211,11 @@ export const AdminPortal: React.FC<Props> = ({
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <h3 className="font-bold text-base text-[#143823]">{listing.title}</h3>
-                    <p className="text-xs text-[#4D6655]">{listing.barangay}, {listing.city} · {listing.nearbyLandmark}</p>
+                    <h3 className="font-bold text-base text-[#1B365D]">{listing.title}</h3>
+                    <p className="text-xs text-[#4A6B82]">{listing.barangay}, {listing.city} · {listing.nearbyLandmark}</p>
                     <p className="text-xs text-[#2A4736] mt-2 line-clamp-2">{listing.fullDescription}</p>
 
-                    <div className="mt-3 flex items-center gap-2 text-xs font-bold text-[#143823]">
+                    <div className="mt-3 flex items-center gap-2 text-xs font-bold text-[#1B365D]">
                       <span>Rate: ₱{listing.minMonthlyRent.toLocaleString()} - ₱{listing.maxMonthlyRent.toLocaleString()}/mo</span>
                       <span>•</span>
                       <span>{listing.totalCapacity} Total Beds ({listing.totalAvailableBeds} Available)</span>
@@ -221,8 +223,8 @@ export const AdminPortal: React.FC<Props> = ({
                   </div>
 
                   {/* Private Verification Documents Submitted by Host */}
-                  <div className="bg-[#FAF9F5] p-3.5 rounded-2xl border border-[#D2E3D8] space-y-2 text-xs">
-                    <p className="font-bold text-[#143823] uppercase text-[10px] tracking-wider text-[#15803D]">
+                  <div className="bg-[#F6F9FB] p-3.5 rounded-2xl border border-[#CFDEEA] space-y-2 text-xs">
+                    <p className="font-bold text-[#1B365D] uppercase text-[10px] tracking-wider text-[#4682B4]">
                       🔒 Confidential Verification Dossier (Moderators Only)
                     </p>
                     <div className="space-y-1 text-[#2A4736]">
@@ -239,24 +241,24 @@ export const AdminPortal: React.FC<Props> = ({
                         <strong>Authorization Doc:</strong> {listing.privateVerification?.authorizationDocName}
                       </p>
                       {listing.privateVerification?.notesToAdmin && (
-                        <p className="italic text-[#4D6655]">"{listing.privateVerification.notesToAdmin}"</p>
+                        <p className="italic text-[#4A6B82]">"{listing.privateVerification.notesToAdmin}"</p>
                       )}
                     </div>
                   </div>
                 </div>
 
-                <div className="pt-2 flex items-center justify-end gap-3 border-t border-[#E8F0EC]">
+                <div className="pt-2 flex items-center justify-end gap-3 border-t border-[#EAF2F8]">
                   <button
                     onClick={() => onSelectListing(listing)}
-                    className="py-2 px-3 text-xs font-bold text-[#4D6655] hover:text-[#143823]"
+                    className="py-2 px-3 text-xs font-bold text-[#4A6B82] hover:text-[#1B365D]"
                   >
                     View Full Details
                   </button>
                   <button
                     onClick={() => handleOpenReview(listing)}
-                    className="py-2.5 px-5 bg-[#143823] hover:bg-[#0D2417] text-white rounded-2xl font-bold text-xs flex items-center gap-1.5 shadow-xs"
+                    className="py-2.5 px-5 bg-[#1B365D] hover:bg-[#132846] text-white rounded-2xl font-bold text-xs flex items-center gap-1.5 shadow-xs"
                   >
-                    <ShieldCheck className="w-4 h-4 text-[#22C55E]" />
+                    <ShieldCheck className="w-4 h-4 text-[#5B9BD5]" />
                     Review &amp; Approve / Reject
                   </button>
                 </div>
@@ -269,11 +271,11 @@ export const AdminPortal: React.FC<Props> = ({
       {/* Review Modal Dialog */}
       {selectedReviewListing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-[#D2E3D8] animate-in fade-in zoom-in-95 duration-200 max-h-[92vh] overflow-y-auto space-y-4">
-            <div className="flex items-center justify-between border-b border-[#E8F0EC] pb-3">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-[#CFDEEA] animate-in fade-in zoom-in-95 duration-200 max-h-[92vh] overflow-y-auto space-y-4">
+            <div className="flex items-center justify-between border-b border-[#EAF2F8] pb-3">
               <div>
-                <span className="text-[10px] font-bold text-[#15803D] uppercase">Audit Review Form</span>
-                <h3 className="font-extrabold text-base text-[#143823]">{selectedReviewListing.title}</h3>
+                <span className="text-[10px] font-bold text-[#4682B4] uppercase">Audit Review Form</span>
+                <h3 className="font-extrabold text-base text-[#1B365D]">{selectedReviewListing.title}</h3>
               </div>
               <button
                 onClick={() => setSelectedReviewListing(null)}
@@ -284,64 +286,64 @@ export const AdminPortal: React.FC<Props> = ({
             </div>
 
             {/* Crucial Verification Rules */}
-            <div className="p-3 bg-[#FAF9F5] rounded-2xl border border-[#E8F0EC] text-xs text-[#2A4736] space-y-2">
-              <p className="font-bold text-[#143823]">Independent Verification Checklist:</p>
+            <div className="p-3 bg-[#F6F9FB] rounded-2xl border border-[#EAF2F8] text-xs text-[#2A4736] space-y-2">
+              <p className="font-bold text-[#1B365D]">Independent Verification Checklist:</p>
               
-              <label className="flex items-start gap-2.5 p-2 bg-white rounded-xl border border-[#D2E3D8] cursor-pointer">
+              <label className="flex items-start gap-2.5 p-2 bg-white rounded-xl border border-[#CFDEEA] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={checkIdentity}
                   onChange={(e) => setCheckIdentity(e.target.checked)}
-                  className="mt-0.5 text-[#15803D] focus:ring-[#15803D]"
+                  className="mt-0.5 text-[#4682B4] focus:ring-[#4682B4]"
                 />
                 <div>
-                  <span className="font-bold text-xs text-[#143823]">1. Host Identity Checked</span>
-                  <p className="text-[11px] text-[#4D6655]">
+                  <span className="font-bold text-xs text-[#1B365D]">1. Host Identity Checked</span>
+                  <p className="text-[11px] text-[#4A6B82]">
                     Valid ID confirmed ({selectedReviewListing.privateVerification?.idDocumentType}). Contact number verified.
                   </p>
                 </div>
               </label>
 
-              <label className="flex items-start gap-2.5 p-2 bg-white rounded-xl border border-[#D2E3D8] cursor-pointer">
+              <label className="flex items-start gap-2.5 p-2 bg-white rounded-xl border border-[#CFDEEA] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={checkAuth}
                   onChange={(e) => setCheckAuth(e.target.checked)}
-                  className="mt-0.5 text-[#15803D] focus:ring-[#15803D]"
+                  className="mt-0.5 text-[#4682B4] focus:ring-[#4682B4]"
                 />
                 <div>
-                  <span className="font-bold text-xs text-[#143823]">2. Authorization to List Checked</span>
-                  <p className="text-[11px] text-[#4D6655]">
+                  <span className="font-bold text-xs text-[#1B365D]">2. Authorization to List Checked</span>
+                  <p className="text-[11px] text-[#4A6B82]">
                     Title deed or notarized SPA verified. (Utility bills alone are rejected).
                   </p>
                 </div>
               </label>
 
-              <label className="flex items-start gap-2.5 p-2 bg-white rounded-xl border border-[#D2E3D8] cursor-pointer">
+              <label className="flex items-start gap-2.5 p-2 bg-white rounded-xl border border-[#CFDEEA] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={checkLocation}
                   onChange={(e) => setCheckLocation(e.target.checked)}
-                  className="mt-0.5 text-[#15803D] focus:ring-[#15803D]"
+                  className="mt-0.5 text-[#4682B4] focus:ring-[#4682B4]"
                 />
                 <div>
-                  <span className="font-bold text-xs text-[#143823]">3. Property Location Checked</span>
-                  <p className="text-[11px] text-[#4D6655]">
+                  <span className="font-bold text-xs text-[#1B365D]">3. Property Location Checked</span>
+                  <p className="text-[11px] text-[#4A6B82]">
                     {selectedReviewListing.barangay}, {selectedReviewListing.city}. GPS coordinates match exterior facade photo.
                   </p>
                 </div>
               </label>
 
-              <label className="flex items-start gap-2.5 p-2 bg-white rounded-xl border border-[#D2E3D8] cursor-pointer">
+              <label className="flex items-start gap-2.5 p-2 bg-white rounded-xl border border-[#CFDEEA] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={checkDetails}
                   onChange={(e) => setCheckDetails(e.target.checked)}
-                  className="mt-0.5 text-[#15803D] focus:ring-[#15803D]"
+                  className="mt-0.5 text-[#4682B4] focus:ring-[#4682B4]"
                 />
                 <div>
-                  <span className="font-bold text-xs text-[#143823]">4. Listing Details Reviewed</span>
-                  <p className="text-[11px] text-[#4D6655]">
+                  <span className="font-bold text-xs text-[#1B365D]">4. Listing Details Reviewed</span>
+                  <p className="text-[11px] text-[#4A6B82]">
                     Transparent rent rates (₱{selectedReviewListing.minMonthlyRent.toLocaleString()}), deposits, utilities, and bed availability disclosed.
                   </p>
                 </div>
@@ -350,7 +352,7 @@ export const AdminPortal: React.FC<Props> = ({
 
             {/* Moderator Note */}
             <div>
-              <label className="block text-xs font-bold text-[#143823] mb-1">
+              <label className="block text-xs font-bold text-[#1B365D] mb-1">
                 Moderator Decision Note / Revisions Needed
               </label>
               <textarea
@@ -358,12 +360,12 @@ export const AdminPortal: React.FC<Props> = ({
                 placeholder="e.g. Approved: Title deed match confirmed. GPS verified at Sitio Sangi, Pajo."
                 value={reviewNote}
                 onChange={(e) => setReviewNote(e.target.value)}
-                className="w-full text-xs p-2.5 bg-[#FAF9F5] border border-[#D2E3D8] rounded-xl focus:outline-hidden"
+                className="w-full text-xs p-2.5 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl focus:outline-hidden"
               />
             </div>
 
             {/* Decision Buttons */}
-            <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-[#E8F0EC]">
+            <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-[#EAF2F8]">
               <button
                 type="button"
                 onClick={() => handleDecideVerification('needs_changes')}
@@ -383,9 +385,9 @@ export const AdminPortal: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => handleDecideVerification('approve')}
-                className="py-2.5 px-4 bg-[#143823] hover:bg-[#0D2417] text-white rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-md flex-2"
+                className="py-2.5 px-4 bg-[#1B365D] hover:bg-[#132846] text-white rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-md flex-2"
               >
-                <Check className="w-4 h-4 text-[#22C55E]" />
+                <Check className="w-4 h-4 text-[#5B9BD5]" />
                 Approve &amp; Publish Listing
               </button>
             </div>
@@ -397,10 +399,10 @@ export const AdminPortal: React.FC<Props> = ({
       {activeTab === 'reports' && (
         <div className="space-y-4">
           {reports.length === 0 ? (
-            <div className="p-8 bg-white rounded-3xl border border-[#D2E3D8] text-center space-y-2">
-              <CheckCircle2 className="w-10 h-10 text-[#15803D] mx-auto" />
-              <h3 className="font-bold text-base text-[#143823]">Zero User Reports</h3>
-              <p className="text-xs text-[#4D6655]">
+            <div className="p-8 bg-white rounded-3xl border border-[#CFDEEA] text-center space-y-2">
+              <CheckCircle2 className="w-10 h-10 text-[#4682B4] mx-auto" />
+              <h3 className="font-bold text-base text-[#1B365D]">Zero User Reports</h3>
+              <p className="text-xs text-[#4A6B82]">
                 No reports submitted for suspicious pricing or payment pressure.
               </p>
             </div>
@@ -409,7 +411,7 @@ export const AdminPortal: React.FC<Props> = ({
               <div
                 key={rep.id}
                 className={`p-4 bg-white rounded-3xl border shadow-xs space-y-3 ${
-                  rep.status === 'pending_review' ? 'border-red-300 bg-red-50/20' : 'border-[#D2E3D8]'
+                  rep.status === 'pending_review' ? 'border-red-300 bg-red-50/20' : 'border-[#CFDEEA]'
                 }`}
               >
                 <div className="flex items-center justify-between">
@@ -417,7 +419,7 @@ export const AdminPortal: React.FC<Props> = ({
                     <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-red-100 text-red-800 uppercase">
                       {rep.reason.replace('_', ' ')}
                     </span>
-                    <h4 className="font-bold text-sm text-[#143823]">{rep.listingTitle}</h4>
+                    <h4 className="font-bold text-sm text-[#1B365D]">{rep.listingTitle}</h4>
                   </div>
                   <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                     rep.status === 'pending_review' ? 'bg-[#FEF3C7] text-[#92400E]' : 'bg-gray-100 text-gray-700'
@@ -426,12 +428,12 @@ export const AdminPortal: React.FC<Props> = ({
                   </span>
                 </div>
 
-                <p className="text-xs text-[#2A4736] bg-[#FAF9F5] p-3 rounded-xl border border-[#E8F0EC]">
+                <p className="text-xs text-[#2A4736] bg-[#F6F9FB] p-3 rounded-xl border border-[#EAF2F8]">
                   <strong>Report Details:</strong> {rep.details}
                 </p>
 
                 {rep.adminDecisionNote && (
-                  <div className="p-2.5 bg-gray-50 rounded-xl text-xs text-[#4D6655]">
+                  <div className="p-2.5 bg-gray-50 rounded-xl text-xs text-[#4A6B82]">
                     <strong>Resolution Note:</strong> {rep.adminDecisionNote}
                   </div>
                 )}
@@ -440,7 +442,7 @@ export const AdminPortal: React.FC<Props> = ({
                   <div className="flex gap-2 pt-1">
                     <button
                       onClick={() => handleResolveReport(rep.id, 'dismiss')}
-                      className="py-1.5 px-3 bg-gray-100 hover:bg-gray-200 text-[#4D6655] rounded-xl text-xs font-bold"
+                      className="py-1.5 px-3 bg-gray-100 hover:bg-gray-200 text-[#4A6B82] rounded-xl text-xs font-bold"
                     >
                       Dismiss Report
                     </button>
@@ -465,18 +467,18 @@ export const AdminPortal: React.FC<Props> = ({
           {allListings.map(listing => (
             <div
               key={listing.id}
-              className="p-4 bg-white rounded-3xl border border-[#D2E3D8] shadow-xs flex items-center justify-between gap-3 text-xs"
+              className="p-4 bg-white rounded-3xl border border-[#CFDEEA] shadow-xs flex items-center justify-between gap-3 text-xs"
             >
               <div className="space-y-1 min-w-0">
                 <div className="flex items-center gap-2">
-                  <h4 className="font-bold text-sm text-[#143823] truncate">{listing.title}</h4>
+                  <h4 className="font-bold text-sm text-[#1B365D] truncate">{listing.title}</h4>
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                    listing.status === 'approved' ? 'bg-[#E8F0EC] text-[#15803D]' : 'bg-yellow-100 text-yellow-800'
+                    listing.status === 'approved' ? 'bg-[#EAF2F8] text-[#4682B4]' : 'bg-yellow-100 text-yellow-800'
                   }`}>
                     {listing.status}
                   </span>
                 </div>
-                <p className="text-[#4D6655] truncate">
+                <p className="text-[#4A6B82] truncate">
                   {listing.barangay}, {listing.city} · Host: {listing.hostName} · ₱{listing.minMonthlyRent.toLocaleString()}/mo
                 </p>
               </div>
@@ -484,7 +486,7 @@ export const AdminPortal: React.FC<Props> = ({
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   onClick={() => onSelectListing(listing)}
-                  className="py-1.5 px-3 bg-[#FAF9F5] border border-[#D2E3D8] rounded-xl font-bold hover:bg-[#E8F0EC]"
+                  className="py-1.5 px-3 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl font-bold hover:bg-[#EAF2F8]"
                 >
                   View
                 </button>
@@ -507,7 +509,7 @@ export const AdminPortal: React.FC<Props> = ({
                       storageService.adminToggleSuspension(listing.id, false, 'Un-suspended by admin', currentUser);
                       onRefresh();
                     }}
-                    className="py-1.5 px-3 bg-[#E8F0EC] text-[#15803D] rounded-xl font-bold hover:bg-[#D6E5DC]"
+                    className="py-1.5 px-3 bg-[#EAF2F8] text-[#4682B4] rounded-xl font-bold hover:bg-[#D6E5DC]"
                   >
                     Publish
                   </button>
@@ -521,8 +523,8 @@ export const AdminPortal: React.FC<Props> = ({
       {/* Tab 4: Immutable Audit Log */}
       {activeTab === 'audit' && (
         <div className="space-y-2">
-          <div className="p-3 bg-[#FAF9F5] rounded-2xl border border-[#D2E3D8] text-xs text-[#4D6655] flex items-center gap-2">
-            <History className="w-4 h-4 text-[#15803D]" />
+          <div className="p-3 bg-[#F6F9FB] rounded-2xl border border-[#CFDEEA] text-xs text-[#4A6B82] flex items-center gap-2">
+            <History className="w-4 h-4 text-[#4682B4]" />
             <span>Chronological record of all administrative verifications, reports, and bed count updates.</span>
           </div>
 
@@ -530,14 +532,14 @@ export const AdminPortal: React.FC<Props> = ({
             {auditLogs.map(log => (
               <div
                 key={log.id}
-                className="p-3 bg-white rounded-2xl border border-[#E8F0EC] text-xs space-y-1"
+                className="p-3 bg-white rounded-2xl border border-[#EAF2F8] text-xs space-y-1"
               >
                 <div className="flex items-center justify-between text-[#8C9E92] text-[11px]">
                   <span>{new Date(log.timestamp).toLocaleString()}</span>
-                  <span className="font-bold text-[#143823]">{log.action}</span>
+                  <span className="font-bold text-[#1B365D]">{log.action}</span>
                 </div>
                 <p className="text-[#2A4736]">{log.details}</p>
-                <div className="text-[10px] text-[#4D6655]">
+                <div className="text-[10px] text-[#4A6B82]">
                   Actor: <strong>{log.actorName}</strong> ({log.actorRole}) · Target: {log.targetType} #{log.targetId}
                 </div>
               </div>

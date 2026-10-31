@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { 
-  Search, MapPin, Building2, AlertCircle, Loader2 
+  Search, MapPin, Building2, AlertCircle, Loader2, Flag, X
 } from 'lucide-react';
 import { BoardingHouseListing, Coordinates, UserProfile } from '../types';
 import { ListingCard } from '../components/ListingCard';
@@ -19,6 +19,7 @@ interface Props {
   onToggleSave: (id: string) => void;
   onSelectListing: (listing: BoardingHouseListing) => void;
   onNavigateTab: (tab: 'home' | 'library' | 'saved' | 'profile') => void;
+  onReportListing?: (listing: BoardingHouseListing) => void;
 }
 
 export const HomeView: React.FC<Props> = ({
@@ -27,12 +28,13 @@ export const HomeView: React.FC<Props> = ({
   savedIds,
   currentLocationName,
   currentCoords,
-  currentUser,
+  currentUser: _currentUser,
   onOpenLocationModal,
   onMapClick,
   onToggleSave,
   onSelectListing,
   onNavigateTab,
+  onReportListing,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedQuickTag, setSelectedQuickTag] = useState<string | null>(null);
@@ -51,7 +53,8 @@ export const HomeView: React.FC<Props> = ({
   // Filter listings based on search and mutable quick tag
   const filteredListings = useMemo(() => {
     return listings.filter(item => {
-      if (item.status !== 'approved') return false;
+      // Demo listings only shown if approved; real user properties visible across roles
+      if (item.isIllustrativeDemo && item.status !== 'approved') return false;
 
       // Text search
       if (searchQuery.trim()) {
@@ -109,70 +112,79 @@ export const HomeView: React.FC<Props> = ({
   }, [filteredListings, currentCoords]);
 
   return (
-    <div className="space-y-4 pb-6">
+    <div className="space-y-6 pb-8">
       
-      {/* Search Header Banner */}
-      <div className="space-y-2.5 pt-1">
+      {/* Modern Hero & Search Dock */}
+      <section className="space-y-4 pt-2">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-[#143823] tracking-tight">
-            Find Boarding Houses near You
+          <h1 className="text-2xl sm:text-4xl font-extrabold text-slate-900 tracking-tight font-poppins">
+            Find Boarding Houses in Visayas
           </h1>
-          <p className="text-xs text-[#4D6655] mt-0.5">
-            Verified rooms, dorms, and bedspaces across the Visayas.
+          <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-xl">
+            Live vacancies, transparent rates, and student landmarks across Cebu, Bohol, Iloilo, Leyte, and Negros.
           </p>
         </div>
 
-        {/* Location selector trigger */}
-        <button
-          onClick={onOpenLocationModal}
-          className="w-full p-2.5 bg-white hover:bg-[#FAF9F5] border border-[#D2E3D8] rounded-2xl flex items-center justify-between text-xs text-[#143823] shadow-xs transition-colors"
-        >
-          <div className="flex items-center gap-2 truncate">
-            <div className="w-7 h-7 rounded-xl bg-[#E8F0EC] text-[#15803D] flex items-center justify-center shrink-0">
+        {/* Integrated Command Search Dock */}
+        <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200/90 shadow-[0_4px_24px_-4px_rgba(15,23,42,0.06)] p-2 sm:p-2.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 transition-all">
+          
+          {/* Location Trigger */}
+          <button
+            type="button"
+            onClick={onOpenLocationModal}
+            className="flex items-center justify-between sm:justify-start gap-2.5 px-3 py-2 sm:py-2.5 rounded-xl sm:rounded-2xl bg-slate-50 hover:bg-slate-100/90 border border-slate-200/80 text-left transition-colors cursor-pointer shrink-0 sm:max-w-xs"
+            title="Click to select city, town or barangay"
+          >
+            <div className="w-7 h-7 rounded-lg bg-sky-100 text-sky-700 flex items-center justify-center shrink-0">
               <MapPin className="w-4 h-4" />
             </div>
-            <div className="text-left truncate">
-              <span className="text-[10px] text-[#4D6655] block font-medium">Location:</span>
-              <span className="font-bold text-xs truncate block">{currentLocationName}</span>
+            <div className="truncate">
+              <span className="text-[10px] text-slate-400 block font-medium uppercase tracking-wider">Search Near</span>
+              <span className="font-bold text-xs text-slate-900 truncate block">{currentLocationName}</span>
             </div>
-          </div>
-          <span className="text-[11px] font-bold text-[#15803D] bg-[#E8F0EC] px-2.5 py-1 rounded-xl shrink-0">
-            Change
-          </span>
-        </button>
+            <span className="text-[10px] font-bold text-sky-700 bg-white border border-slate-200 px-2 py-0.5 rounded-md ml-auto sm:ml-2">
+              Change
+            </span>
+          </button>
 
-        {/* Search input bar */}
-        <div className="relative">
-          <Search className="w-4 h-4 text-[#8C9E92] absolute left-3.5 top-3.5" />
-          <input
-            type="text"
-            placeholder="Search boarding house, street, or landmark..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-10 pr-10 py-2.5 bg-white border border-[#D2E3D8] rounded-2xl text-xs text-[#143823] placeholder-[#8C9E92] focus:outline-hidden focus:border-[#15803D] shadow-xs"
-          />
-          {searchQuery && (
-            <button
-              onClick={() => setSearchQuery('')}
-              className="absolute right-3.5 top-3 text-xs text-[#8C9E92] hover:text-[#143823]"
-            >
-              Clear
-            </button>
-          )}
+          {/* Divider on Desktop */}
+          <div className="hidden sm:block w-px h-8 bg-slate-200" />
+
+          {/* Search Input Bar */}
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Search by dorm title, street, barangay, or landmark..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full pl-10 pr-9 py-2.5 sm:py-3 bg-transparent text-xs sm:text-sm text-slate-900 placeholder-slate-400 focus:outline-hidden"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 transition cursor-pointer"
+                aria-label="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Quick Tag Pills (Mutable with selected location) */}
-        <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+        {/* Quick Filter Chips (Interactive Segmented Controls) */}
+        <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar items-center">
           {quickTags.map((tag) => {
             const isSelected = selectedQuickTag === tag.value;
             return (
               <button
                 key={tag.value}
                 onClick={() => setSelectedQuickTag(isSelected ? null : tag.value)}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors border ${
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all cursor-pointer border ${
                   isSelected
-                    ? 'bg-[#143823] text-white border-[#143823] shadow-xs'
-                    : 'bg-white hover:bg-[#FAF9F5] text-[#2A4736] border-[#D2E3D8]'
+                    ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                    : 'bg-white hover:bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300'
                 }`}
               >
                 {tag.label}
@@ -180,70 +192,90 @@ export const HomeView: React.FC<Props> = ({
             );
           })}
         </div>
-      </div>
+      </section>
 
       {/* Real-time Interactive Map */}
-      <div className="space-y-1.5">
+      <section className="space-y-2">
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5">
-            <Building2 className="w-4 h-4 text-[#15803D]" />
-            <h2 className="font-extrabold text-xs text-[#143823] uppercase tracking-wider">
-              Live Map
+          <div className="flex items-center gap-2">
+            <div className="w-6 h-6 rounded-lg bg-sky-50 text-sky-700 flex items-center justify-center">
+              <Building2 className="w-3.5 h-3.5" />
+            </div>
+            <h2 className="font-bold text-xs text-slate-900 uppercase tracking-wider font-poppins">
+              Interactive Map
             </h2>
           </div>
-          <span className="text-[11px] text-[#4D6655]">
+          <span className="text-xs text-slate-500 font-medium">
             {filteredListings.length} {filteredListings.length === 1 ? 'place' : 'places'} shown
           </span>
         </div>
 
-        <MapComponent
-          listings={filteredListings}
-          center={currentCoords}
-          zoom={14}
-          locationName={currentLocationName}
-          onSelectListing={onSelectListing}
-          onMapClick={onMapClick}
-          heightClass="h-56 sm:h-72"
-        />
-      </div>
+        <div className="rounded-2xl sm:rounded-3xl overflow-hidden border border-slate-200 shadow-sm">
+          <MapComponent
+            listings={filteredListings}
+            center={currentCoords}
+            zoom={14}
+            locationName={currentLocationName}
+            onSelectListing={onSelectListing}
+            onMapClick={onMapClick}
+            heightClass="h-56 sm:h-72"
+          />
+        </div>
+      </section>
 
       {/* Boarding Houses List Section */}
-      <div className="space-y-3 pt-1">
+      <section className="space-y-4 pt-2">
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="font-extrabold text-base text-[#143823]">
-              Near {primaryLocation}
+            <h2 className="font-extrabold text-lg sm:text-xl text-slate-900 font-poppins">
+              Available near {primaryLocation}
             </h2>
-            <p className="text-[11px] text-[#4D6655]">Sorted by nearest distance</p>
+            <p className="text-xs text-slate-500">Sorted by distance from your chosen location</p>
           </div>
 
-          <button
-            onClick={() => onNavigateTab('library')}
-            className="text-xs font-bold text-[#15803D] hover:underline"
-          >
-            View All ({listings.filter(l => l.status === 'approved').length}) &rarr;
-          </button>
+          <div className="flex items-center gap-2">
+            {onReportListing && (
+              <button
+                type="button"
+                onClick={() => onReportListing(listings[0] || null as any)}
+                className="py-1.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer"
+                title="Report a bad experience with a host or boarding house"
+              >
+                <Flag className="w-3.5 h-3.5 text-rose-600" />
+                <span className="hidden sm:inline">Report Host/Issue</span>
+                <span className="sm:hidden">Report</span>
+              </button>
+            )}
+
+            <button
+              onClick={() => onNavigateTab('library')}
+              className="text-xs font-bold text-sky-700 hover:text-sky-900 hover:underline transition"
+            >
+              All Listings ({listings.length}) &rarr;
+            </button>
+          </div>
         </div>
 
         {/* Loading State during live scrape */}
         {isLoading ? (
-          <div className="p-8 bg-white rounded-3xl border border-[#D2E3D8] text-center space-y-2.5">
-            <Loader2 className="w-8 h-8 text-[#15803D] animate-spin mx-auto" />
-            <h3 className="font-bold text-sm text-[#143823]">Searching internet...</h3>
-            <p className="text-xs text-[#4D6655]">Finding boarding houses near {currentLocationName}</p>
+          <div className="p-12 bg-white rounded-3xl border border-slate-200 text-center space-y-3 shadow-xs">
+            <Loader2 className="w-8 h-8 text-sky-600 animate-spin mx-auto" />
+            <h3 className="font-bold text-sm text-slate-900 font-poppins">Searching listings...</h3>
+            <p className="text-xs text-slate-500">Finding verified accommodations near {currentLocationName}</p>
           </div>
         ) : listingsWithDistance.length === 0 ? (
-          /* Exact constraint: "if no information, say 'Boarding houses not available.'" */
-          <div className="p-8 bg-white rounded-3xl border border-[#D2E3D8] text-center space-y-2.5">
-            <AlertCircle className="w-9 h-9 text-[#8C9E92] mx-auto" />
-            <h3 className="font-bold text-base text-[#143823]">Boarding houses not available.</h3>
-            <p className="text-xs text-[#4D6655] max-w-sm mx-auto">
+          <div className="p-12 bg-white rounded-3xl border border-slate-200 text-center space-y-3 shadow-xs">
+            <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+              <AlertCircle className="w-6 h-6" />
+            </div>
+            <h3 className="font-bold text-base text-slate-900 font-poppins">Boarding houses not available.</h3>
+            <p className="text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
               No boarding houses found near {primaryLocation}. Try searching another town or city in the Visayas.
             </p>
-            <div className="flex justify-center gap-2 pt-1">
+            <div className="flex justify-center gap-2 pt-2">
               <button
                 onClick={onOpenLocationModal}
-                className="py-2 px-4 bg-[#143823] text-white rounded-xl text-xs font-semibold hover:bg-[#0D2417]"
+                className="py-2.5 px-4 bg-slate-900 text-white rounded-xl text-xs font-semibold hover:bg-slate-800 transition cursor-pointer"
               >
                 Choose Another Town
               </button>
@@ -253,7 +285,7 @@ export const HomeView: React.FC<Props> = ({
                     setSearchQuery('');
                     setSelectedQuickTag(null);
                   }}
-                  className="py-2 px-3 border border-[#D2E3D8] text-[#143823] rounded-xl text-xs font-semibold hover:bg-[#FAF9F5]"
+                  className="py-2.5 px-4 border border-slate-200 text-slate-700 rounded-xl text-xs font-semibold hover:bg-slate-50 transition cursor-pointer"
                 >
                   Clear Filters
                 </button>
@@ -261,7 +293,7 @@ export const HomeView: React.FC<Props> = ({
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
             {listingsWithDistance.map(({ listing, distanceKm }) => (
               <ListingCard
                 key={listing.id}
@@ -270,11 +302,12 @@ export const HomeView: React.FC<Props> = ({
                 isSaved={savedIds.includes(listing.id)}
                 onToggleSave={onToggleSave}
                 onSelectListing={onSelectListing}
+                onReport={onReportListing}
               />
             ))}
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 };

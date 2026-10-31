@@ -21,63 +21,67 @@ export const BottomNav: React.FC<Props> = ({
   const isHost = userRole === 'host';
 
   return (
-    <nav className="fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-[#D2E3D8] shadow-lg">
-      <div className="max-w-xl mx-auto px-4 py-2 flex items-center justify-around">
+    <nav className="fixed bottom-0 left-0 right-0 z-30 bg-white/90 backdrop-blur-xl border-t border-slate-200/80 shadow-[0_-4px_24px_-4px_rgba(15,23,42,0.08)]">
+      <div className="max-w-md mx-auto px-4 py-2 flex items-center justify-around">
         
         {/* Home Tab */}
         <button
           onClick={() => onTabChange('home')}
-          className={`flex flex-col items-center gap-1 py-1 px-3 rounded-2xl transition-all ${
+          className={`flex flex-col items-center gap-1 py-1 px-3 rounded-2xl transition-all cursor-pointer ${
             activeTab === 'home'
-              ? 'text-[#143823] font-bold'
-              : 'text-[#8C9E92] hover:text-[#4D6655] font-medium'
+              ? 'text-slate-900 font-bold'
+              : 'text-slate-400 hover:text-slate-600 font-medium'
           }`}
           title={isHost ? 'Host Page' : 'Search Home'}
         >
-          <div className={`p-1 rounded-xl transition-colors ${
-            activeTab === 'home' ? (isHost ? 'bg-blue-100 text-blue-800' : 'bg-[#E8F0EC] text-[#15803D]') : ''
+          <div className={`p-1.5 rounded-xl transition-all ${
+            activeTab === 'home'
+              ? (isHost ? 'bg-blue-600 text-white shadow-xs' : 'bg-slate-900 text-white shadow-xs')
+              : 'hover:bg-slate-100'
           }`}>
-            <Home className="w-5 h-5" />
+            <Home className="w-4 h-4" />
           </div>
-          <span className="text-[11px] leading-none">Home</span>
+          <span className="text-[11px] leading-none tracking-tight font-poppins">Home</span>
         </button>
 
         {/* Library Tab: For Host it's added listings, for Renter/Guest it's directory */}
         <button
           onClick={() => onTabChange('library')}
-          className={`flex flex-col items-center gap-1 py-1 px-3 rounded-2xl transition-all ${
+          className={`flex flex-col items-center gap-1 py-1 px-3 rounded-2xl transition-all cursor-pointer ${
             activeTab === 'library'
-              ? 'text-[#143823] font-bold'
-              : 'text-[#8C9E92] hover:text-[#4D6655] font-medium'
+              ? 'text-slate-900 font-bold'
+              : 'text-slate-400 hover:text-slate-600 font-medium'
           }`}
           title={isHost ? 'Added by Host' : 'Explore Library'}
         >
-          <div className={`p-1 rounded-xl transition-colors ${
-            activeTab === 'library' ? (isHost ? 'bg-blue-100 text-blue-800' : 'bg-[#E8F0EC] text-[#15803D]') : ''
+          <div className={`p-1.5 rounded-xl transition-all ${
+            activeTab === 'library'
+              ? (isHost ? 'bg-blue-600 text-white shadow-xs' : 'bg-slate-900 text-white shadow-xs')
+              : 'hover:bg-slate-100'
           }`}>
-            {isHost ? <Building className="w-5 h-5" /> : <Compass className="w-5 h-5" />}
+            {isHost ? <Building className="w-4 h-4" /> : <Compass className="w-4 h-4" />}
           </div>
-          <span className="text-[11px] leading-none">Library</span>
+          <span className="text-[11px] leading-none tracking-tight font-poppins">Library</span>
         </button>
 
-        {/* Saved Tab: ONLY for Renters & Guests (Removed for Host per instruction) */}
+        {/* Saved Tab: ONLY for Renters & Guests */}
         {!isHost && (
           <button
             onClick={() => onTabChange('saved')}
-            className={`relative flex flex-col items-center gap-1 py-1 px-3 rounded-2xl transition-all ${
+            className={`relative flex flex-col items-center gap-1 py-1 px-3 rounded-2xl transition-all cursor-pointer ${
               activeTab === 'saved'
-                ? 'text-[#143823] font-bold'
-                : 'text-[#8C9E92] hover:text-[#4D6655] font-medium'
+                ? 'text-rose-600 font-bold'
+                : 'text-slate-400 hover:text-slate-600 font-medium'
             }`}
           >
-            <div className={`p-1 rounded-xl transition-colors ${
-              activeTab === 'saved' ? 'bg-[#E8F0EC] text-[#EF4444]' : ''
+            <div className={`p-1.5 rounded-xl transition-all ${
+              activeTab === 'saved' ? 'bg-rose-50 text-rose-600' : 'hover:bg-slate-100'
             }`}>
-              <Heart className={`w-5 h-5 ${activeTab === 'saved' ? 'fill-current' : ''}`} />
+              <Heart className={`w-4 h-4 ${activeTab === 'saved' ? 'fill-current' : ''}`} />
             </div>
-            <span className="text-[11px] leading-none">Saved</span>
+            <span className="text-[11px] leading-none tracking-tight font-poppins">Saved</span>
             {savedCount > 0 && (
-              <span className="absolute top-0 right-2 w-4 h-4 bg-[#EF4444] text-white text-[10px] font-bold rounded-full flex items-center justify-center shadow-xs">
+              <span className="absolute top-0 right-2 min-w-4 h-4 px-1 bg-rose-600 text-white text-[9px] font-bold rounded-full flex items-center justify-center shadow-xs">
                 {savedCount}
               </span>
             )}
@@ -85,22 +89,26 @@ export const BottomNav: React.FC<Props> = ({
         )}
 
         {/* Profile Tab */}
-        <button
-          onClick={() => onTabChange('profile')}
-          className={`flex flex-col items-center gap-1 py-1 px-3 rounded-2xl transition-all ${
-            activeTab === 'profile'
-              ? 'text-[#143823] font-bold'
-              : 'text-[#8C9E92] hover:text-[#4D6655] font-medium'
-          }`}
-          title={isHost ? 'Simple Host Profile' : 'Profile'}
-        >
-          <div className={`p-1 rounded-xl transition-colors ${
-            activeTab === 'profile' ? (isHost ? 'bg-blue-100 text-blue-800' : 'bg-[#E8F0EC] text-[#15803D]') : ''
-          }`}>
-            <User className="w-5 h-5" />
-          </div>
-          <span className="text-[11px] leading-none">Profile</span>
-        </button>
+        {userRole !== 'guest' && (
+          <button
+            onClick={() => onTabChange('profile')}
+            className={`flex flex-col items-center gap-1 py-1 px-3 rounded-2xl transition-all cursor-pointer ${
+              activeTab === 'profile'
+                ? 'text-slate-900 font-bold'
+                : 'text-slate-400 hover:text-slate-600 font-medium'
+            }`}
+            title={isHost ? 'Host Profile' : 'Profile'}
+          >
+            <div className={`p-1.5 rounded-xl transition-all ${
+              activeTab === 'profile'
+                ? (isHost ? 'bg-blue-600 text-white shadow-xs' : 'bg-slate-900 text-white shadow-xs')
+                : 'hover:bg-slate-100'
+            }`}>
+              <User className="w-4 h-4" />
+            </div>
+            <span className="text-[11px] leading-none tracking-tight font-poppins">Profile</span>
+          </button>
+        )}
       </div>
     </nav>
   );
