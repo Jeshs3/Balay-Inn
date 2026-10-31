@@ -4,6 +4,7 @@ import {
   Mail, Lock, Loader2, Sparkles, Building, ShieldAlert, CheckCircle2,
   Upload, FileCheck, Camera, FileText
 } from 'lucide-react';
+import { BalayInnLogo } from './icons/BalayInnLogo';
 import { storageService } from '../services/storage';
 import { 
   signUpWithSupabaseAuth, 
@@ -344,11 +345,11 @@ export const AuthModal: React.FC<Props> = ({
                 }
                 onClose();
               }}
-              className="w-10 h-10 rounded-2xl bg-[#1B365D] hover:bg-[#132846] text-white flex items-center justify-center font-black text-sm shadow-md border border-[#5B9BD5]/50 hover:scale-105 active:scale-95 transition-all cursor-pointer group shrink-0 ring-2 ring-[#4682B4]/20 hover:ring-[#4682B4]"
-              title="Click BH logo to return"
-              aria-label="Click BH logo to return"
+              className="p-0.5 rounded-2xl hover:scale-105 active:scale-95 transition-all cursor-pointer group shrink-0 focus:outline-hidden"
+              title="Click Balay-Inn logo to return"
+              aria-label="Click Balay-Inn logo to return"
             >
-              <span>BH</span>
+              <BalayInnLogo size={38} />
             </button>
             <div>
               <div className="flex items-center gap-1.5">

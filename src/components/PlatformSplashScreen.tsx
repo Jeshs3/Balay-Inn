@@ -6,6 +6,7 @@ import {
   Search, AlertCircle, Flag, Info
 } from 'lucide-react';
 import { BoardingHouseListing } from '../types';
+import { BalayInnLogo } from './icons/BalayInnLogo';
 
 interface Props {
   isOpen: boolean;
@@ -98,14 +99,15 @@ export const PlatformSplashScreen: React.FC<Props> = ({
             }`}
             title={activeTab === 'browse' ? 'Click BH icon to return to Platform Overview' : 'Balay-Inn'}
           >
-            <div className={`w-10 h-10 rounded-2xl bg-[#1B365D] text-white flex items-center justify-center font-black text-base shadow-sm border border-[#5B9BD5]/40 transition-transform ${
-              activeTab === 'browse' ? 'hover:scale-105 ring-2 ring-[#4682B4]/40' : ''
-            }`}>
-              BH
-            </div>
+            <BalayInnLogo
+              size={42}
+              className={`rounded-2xl shadow-sm transition-transform ${
+                activeTab === 'browse' ? 'hover:scale-105 ring-2 ring-[#4682B4]/40' : ''
+              }`}
+            />
             <div>
               <div className="flex items-center gap-2">
-                <span className="font-extrabold text-lg text-[#1B365D] tracking-tight">Balay-Inn</span>
+                <span className="font-extrabold text-lg text-[#1B365D] tracking-tight font-poppins">Balay-Inn</span>
                 <span className="text-[10px] bg-[#EAF2F8] text-[#4682B4] font-bold px-2.5 py-0.5 rounded-full border border-[#CFDEEA]">
                   VISAYAS · PH
                 </span>

@@ -10,6 +10,7 @@ import { storageService, DEMO_USERS } from '../services/storage';
 import { signInWithSupabaseAuth } from '../services/userService';
 import { formatCapitalizedName } from '../utils/nameFormatter';
 import { toFriendlyErrorMessage } from '../utils/friendlyError';
+import { BalayInnLogo } from '../components/icons/BalayInnLogo';
 
 export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } = {}) {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
@@ -210,11 +211,14 @@ export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } =
       <div className="min-h-screen bg-slate-900 text-slate-100 flex flex-col justify-center items-center p-4 font-sans">
         <div className="max-w-md w-full bg-slate-800 rounded-3xl border border-slate-700 p-6 sm:p-8 shadow-2xl space-y-6">
           <div className="text-center space-y-2">
-            <div className="w-14 h-14 bg-purple-900/60 border border-purple-500/40 text-purple-300 rounded-2xl mx-auto flex items-center justify-center shadow-lg">
-              <ShieldAlert className="w-7 h-7" />
+            <div className="flex items-center justify-center gap-3">
+              <BalayInnLogo size={44} />
+              <div className="w-11 h-11 bg-purple-900/60 border border-purple-500/40 text-purple-300 rounded-2xl flex items-center justify-center shadow-lg">
+                <ShieldAlert className="w-6 h-6" />
+              </div>
             </div>
-            <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white">
-              Admin &amp; Verification Desk
+            <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white font-poppins">
+              Balay-Inn Admin &amp; Verification Desk
             </h1>
             <p className="text-xs text-slate-400">
               Dedicated portal for municipal regulatory review, landlord audit, and anti-scam oversight.
@@ -305,12 +309,10 @@ export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } =
       <header className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 px-4 sm:px-6 py-3">
         <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-xl bg-purple-600 text-white flex items-center justify-center font-bold text-sm shadow-md">
-              <ShieldCheck className="w-5 h-5" />
-            </div>
+            <BalayInnLogo size={34} />
             <div>
               <div className="flex items-center gap-2">
-                <span className="font-extrabold text-sm sm:text-base text-white">BH Finder Admin Portal</span>
+                <span className="font-extrabold text-sm sm:text-base text-white font-poppins">Balay-Inn Admin Portal</span>
                 <span className="text-[10px] bg-purple-900/70 text-purple-300 font-bold px-2 py-0.5 rounded-full border border-purple-500/40">
                   REGULATORY DESK
                 </span>

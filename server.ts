@@ -197,6 +197,9 @@ You MUST respond strictly with a valid JSON object matching this schema:
     res.redirect('/admin.html');
   });
 
+  // Serve static assets from public folder (favicons, icons, manifest)
+  app.use(express.static(path.join(__dirname, 'public')));
+
   // Setup Vite dev server or static build
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');

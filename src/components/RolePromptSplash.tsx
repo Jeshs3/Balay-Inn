@@ -4,6 +4,7 @@ import {
   Sparkles, Phone, Shield, Mail, Lock, Loader2, CheckCircle2, ShieldAlert,
   LogIn, UserPlus
 } from 'lucide-react';
+import { BalayInnLogo } from './icons/BalayInnLogo';
 import { UserProfile, UserRole } from '../types';
 import { storageService } from '../services/storage';
 import { 
@@ -267,10 +268,10 @@ export const RolePromptSplash: React.FC<Props> = ({
             <button
               type="button"
               onClick={onClose}
-              className="w-8 h-8 rounded-xl bg-[#1B365D] hover:bg-[#132846] text-white flex items-center justify-center font-black text-xs shadow-xs border border-[#5B9BD5]/40 hover:scale-105 transition-transform cursor-pointer"
-              title="Click BH logo to return"
+              className="p-0.5 rounded-xl hover:scale-105 transition-transform cursor-pointer focus:outline-hidden"
+              title="Click Balay-Inn logo to return"
             >
-              BH
+              <BalayInnLogo size={32} />
             </button>
             <div>
               <span className="font-extrabold text-sm text-[#1B365D] tracking-tight">Balay-INN</span>

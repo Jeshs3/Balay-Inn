@@ -7,6 +7,7 @@ import { UserProfile, UserRole } from '../types';
 import { EditProfileModal } from './EditProfileModal';
 import { getAvatarUrl } from '../utils/characterAvatars';
 import { formatCapitalizedName } from '../utils/nameFormatter';
+import { BalayInnLogo } from './icons/BalayInnLogo';
 
 interface Props {
   currentLocationName: string;
@@ -134,9 +135,10 @@ export const Navbar: React.FC<Props> = ({
             className="flex items-center gap-3 text-left p-1 -m-1 rounded-2xl hover:bg-slate-50 active:bg-slate-100 transition-all cursor-pointer group"
             title="Click to view Balay-Inn platform overview"
           >
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-slate-900 to-sky-950 text-white flex items-center justify-center font-black text-sm shadow-sm ring-1 ring-white/20 group-hover:scale-105 transition-transform duration-200">
-              <Building className="w-5 h-5 text-sky-400" />
-            </div>
+            <BalayInnLogo
+              size={38}
+              className="rounded-xl shadow-xs group-hover:scale-105 transition-transform duration-200"
+            />
             <div>
               <div className="flex items-center gap-2">
                 <span className="font-extrabold text-base text-slate-900 tracking-tight group-hover:text-sky-600 transition-colors font-poppins">
