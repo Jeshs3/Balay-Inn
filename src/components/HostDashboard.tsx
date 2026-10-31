@@ -4,8 +4,10 @@ import {
   AlertCircle, MessageSquare, ChevronRight, X, Sparkles, Send, Eye,
   Wifi, Droplets, Zap, Navigation, Shield, CheckSquare, Square, Home, MapPin,
   Upload, Image, Camera, Loader2, Compass, Trash2, Edit3, ArrowLeft,
-  Bell, AlertTriangle, Check, Users, Coins, RefreshCw
+  Bell, AlertTriangle, Check, Users, Coins, RefreshCw,
+  Calendar, Phone, Mail
 } from 'lucide-react';
+import { InquiryMessageModal } from './InquiryMessageModal';
 import { BoardingHouseListing, UserProfile, RoomType, Inquiry } from '../types';
 import { storageService } from '../services/storage';
 import { uploadListingPhoto } from '../services/storageService';
@@ -65,7 +67,9 @@ export const HostDashboard: React.FC<Props> = ({
   const [inquiries, setInquiries] = useState<Inquiry[]>(() => 
     storageService.getInquiriesForUser(currentUser.id, 'host')
   );
-  const [inquiryFilter, setInquiryFilter] = useState<'all' | 'viewings' | 'messages' | 'confirmed'>('all');
+  type InquirySegment = 'all' | 'confirmed' | 'scheduled' | 'direct_message' | 'cancel';
+  const [inquirySegment, setInquirySegment] = useState<InquirySegment>('all');
+  const [activeMessageInquiry, setActiveMessageInquiry] = useState<Inquiry | null>(null);
 
   // Stay Confirmation Modal State for Host
   const [confirmingInquiry, setConfirmingInquiry] = useState<Inquiry | null>(null);
@@ -477,13 +481,15 @@ export const HostDashboard: React.FC<Props> = ({
     }
   };
 
-  const handleReplyInquiry = (inquiryId: string) => {
-    const text = replyTextMap[inquiryId];
+  const handleReplyInquiry = (inquiryId: string, customText?: string) => {
+    const text = customText !== undefined ? customText : replyTextMap[inquiryId];
     if (!text?.trim()) return;
 
     try {
       storageService.replyToInquiry(inquiryId, text.trim(), currentUser);
-      setInquiries(storageService.getInquiriesForUser(currentUser.id, 'host'));
+      const updatedList = storageService.getInquiriesForUser(currentUser.id, 'host');
+      setInquiries(updatedList);
+      setActiveMessageInquiry(prev => prev && prev.id === inquiryId ? { ...prev, hostReply: text.trim(), status: 'replied' } : prev);
       setReplyTextMap(prev => ({ ...prev, [inquiryId]: '' }));
       setFeedbackMsg('Replied to renter successfully!');
       setTimeout(() => setFeedbackMsg(null), 3000);
@@ -1159,62 +1165,113 @@ export const HostDashboard: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Filter Pills */}
-          <div className="flex items-center gap-2 overflow-x-auto pb-1">
-            <button
-              type="button"
-              onClick={() => setInquiryFilter('all')}
-              className={`py-1.5 px-3 rounded-full text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                inquiryFilter === 'all'
-                  ? 'bg-[#1B365D] text-white shadow-2xs'
-                  : 'bg-white text-[#4A6B82] border border-[#CFDEEA] hover:bg-[#F6F9FB]'
-              }`}
-            >
-              All Activity ({inquiries.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setInquiryFilter('viewings')}
-              className={`py-1.5 px-3 rounded-full text-xs font-bold transition cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
-                inquiryFilter === 'viewings'
-                  ? 'bg-[#4682B4] text-white shadow-2xs'
-                  : 'bg-white text-[#4A6B82] border border-[#CFDEEA] hover:bg-[#F6F9FB]'
-              }`}
-            >
-              <span>📅 Scheduled Viewings</span>
-              <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-black/10">
-                {inquiries.filter(i => i.type === 'schedule_viewing').length}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setInquiryFilter('confirmed')}
-              className={`py-1.5 px-3 rounded-full text-xs font-bold transition cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
-                inquiryFilter === 'confirmed'
-                  ? 'bg-emerald-700 text-white shadow-2xs'
-                  : 'bg-white text-[#4A6B82] border border-[#CFDEEA] hover:bg-[#F6F9FB]'
-              }`}
-            >
-              <span>🎉 Confirmed Stays</span>
-              <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-emerald-100 text-emerald-900">
-                {inquiries.filter(i => i.status === 'stay_confirmed').length}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setInquiryFilter('messages')}
-              className={`py-1.5 px-3 rounded-full text-xs font-bold transition cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
-                inquiryFilter === 'messages'
-                  ? 'bg-[#1B365D] text-white shadow-2xs'
-                  : 'bg-white text-[#4A6B82] border border-[#CFDEEA] hover:bg-[#F6F9FB]'
-              }`}
-            >
-              <span>💬 Questions &amp; Inquiries</span>
-              <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-black/10">
-                {inquiries.filter(i => i.type !== 'schedule_viewing' && i.status !== 'stay_confirmed').length}
-              </span>
-            </button>
-          </div>
+          {/* Organized Segments: Confirmed, Scheduled Viewing, Direct Message, Cancel */}
+          {(() => {
+            const confirmedInquiries = inquiries.filter(i => i.status === 'stay_confirmed');
+            const scheduledInquiries = inquiries.filter(i => i.type === 'schedule_viewing' && i.status !== 'stay_confirmed' && i.status !== 'cancelled_by_renter' && i.status !== 'declined');
+            const directMessageInquiries = inquiries.filter(i => i.type !== 'schedule_viewing' && i.status !== 'stay_confirmed' && i.status !== 'cancelled_by_renter' && i.status !== 'declined');
+            const cancelledInquiries = inquiries.filter(i => i.status === 'cancelled_by_renter' || i.status === 'declined');
+
+            return (
+              <div className="bg-white p-1.5 rounded-2xl border border-[#CFDEEA] shadow-2xs">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                  {/* All Segment */}
+                  <button
+                    type="button"
+                    onClick={() => setInquirySegment('all')}
+                    className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                      inquirySegment === 'all'
+                        ? 'bg-[#1B365D] text-white shadow-xs'
+                        : 'text-[#4A6B82] hover:bg-[#F6F9FB]'
+                    }`}
+                  >
+                    <span>All</span>
+                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                      inquirySegment === 'all' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'
+                    }`}>
+                      {inquiries.length}
+                    </span>
+                  </button>
+
+                  {/* Confirmed Segment */}
+                  <button
+                    type="button"
+                    onClick={() => setInquirySegment('confirmed')}
+                    className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                      inquirySegment === 'confirmed'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-[#4A6B82] hover:bg-emerald-50/50 hover:text-emerald-800'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                    <span>Confirmed</span>
+                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                      inquirySegment === 'confirmed' ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-800'
+                    }`}>
+                      {confirmedInquiries.length}
+                    </span>
+                  </button>
+
+                  {/* Scheduled Viewing Segment */}
+                  <button
+                    type="button"
+                    onClick={() => setInquirySegment('scheduled')}
+                    className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                      inquirySegment === 'scheduled'
+                        ? 'bg-[#4682B4] text-white shadow-xs'
+                        : 'text-[#4A6B82] hover:bg-sky-50/50 hover:text-sky-800'
+                    }`}
+                  >
+                    <Calendar className="w-3.5 h-3.5 text-sky-500" />
+                    <span className="truncate">Scheduled Viewing</span>
+                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                      inquirySegment === 'scheduled' ? 'bg-white/20 text-white' : 'bg-sky-100 text-sky-800'
+                    }`}>
+                      {scheduledInquiries.length}
+                    </span>
+                  </button>
+
+                  {/* Direct Message Segment */}
+                  <button
+                    type="button"
+                    onClick={() => setInquirySegment('direct_message')}
+                    className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                      inquirySegment === 'direct_message'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-[#4A6B82] hover:bg-indigo-50/50 hover:text-indigo-800'
+                    }`}
+                  >
+                    <MessageSquare className="w-3.5 h-3.5 text-indigo-500" />
+                    <span className="truncate">Direct Message</span>
+                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                      inquirySegment === 'direct_message' ? 'bg-white/20 text-white' : 'bg-indigo-100 text-indigo-800'
+                    }`}>
+                      {directMessageInquiries.length}
+                    </span>
+                  </button>
+
+                  {/* Cancel Segment */}
+                  <button
+                    type="button"
+                    onClick={() => setInquirySegment('cancel')}
+                    className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                      inquirySegment === 'cancel'
+                        ? 'bg-rose-600 text-white shadow-xs'
+                        : 'text-[#4A6B82] hover:bg-rose-50/50 hover:text-rose-800'
+                    }`}
+                  >
+                    <AlertCircle className="w-3.5 h-3.5 text-rose-500" />
+                    <span>Cancel</span>
+                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                      inquirySegment === 'cancel' ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-800'
+                    }`}>
+                      {cancelledInquiries.length}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Inquiries & Viewings List */}
           {inquiries.length === 0 ? (
@@ -1230,242 +1287,204 @@ export const HostDashboard: React.FC<Props> = ({
           ) : (
             (() => {
               const displayed = inquiries.filter(inq => {
-                if (inquiryFilter === 'confirmed') return inq.status === 'stay_confirmed';
-                if (inquiryFilter === 'viewings') return inq.type === 'schedule_viewing';
-                if (inquiryFilter === 'messages') return inq.type !== 'schedule_viewing' && inq.status !== 'stay_confirmed';
+                if (inquirySegment === 'confirmed') return inq.status === 'stay_confirmed';
+                if (inquirySegment === 'scheduled') return inq.type === 'schedule_viewing' && inq.status !== 'stay_confirmed' && inq.status !== 'cancelled_by_renter' && inq.status !== 'declined';
+                if (inquirySegment === 'direct_message') return inq.type !== 'schedule_viewing' && inq.status !== 'stay_confirmed' && inq.status !== 'cancelled_by_renter' && inq.status !== 'declined';
+                if (inquirySegment === 'cancel') return inq.status === 'cancelled_by_renter' || inq.status === 'declined';
                 return true;
               });
 
               if (displayed.length === 0) {
                 return (
-                  <div className="p-8 bg-white rounded-3xl border border-[#CFDEEA] text-center text-xs text-[#4A6B82]">
-                    No entries matching the selected filter ({inquiryFilter}).
+                  <div className="p-8 bg-white rounded-3xl border border-[#CFDEEA] text-center text-xs text-[#4A6B82] space-y-1">
+                    <p className="font-semibold">No requests found in this segment ({inquirySegment.replace('_', ' ')}).</p>
+                    <p className="text-[11px] text-slate-400">Select "All" to view all incoming tenant messages and scheduled viewings.</p>
                   </div>
                 );
               }
 
-              return displayed.map(inq => {
-                const isViewing = inq.type === 'schedule_viewing';
-                const isConfirmed = inq.status === 'stay_confirmed';
-                const isDeclined = inq.status === 'declined';
-                const isCancelled = inq.status === 'cancelled_by_renter';
+              return (
+                <div className="space-y-3">
+                  {displayed.map(inq => {
+                    const isViewing = inq.type === 'schedule_viewing';
+                    const isConfirmed = inq.status === 'stay_confirmed';
+                    const isDeclined = inq.status === 'declined';
+                    const isCancelled = inq.status === 'cancelled_by_renter';
 
-                return (
-                  <div
-                    key={inq.id}
-                    className={`p-5 rounded-3xl border shadow-xs space-y-3.5 transition-all ${
-                      isConfirmed
-                        ? 'bg-emerald-50/25 border-emerald-300 ring-1 ring-emerald-400/30'
-                        : isDeclined
-                        ? 'bg-rose-50/20 border-rose-200'
-                        : 'bg-white border-[#CFDEEA] hover:border-[#4682B4]/60'
-                    }`}
-                  >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#F6F9FB] pb-3">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        {isConfirmed ? (
-                          <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 flex items-center gap-1">
-                            <span>🎉 Stay Confirmed (1 Bed Reserved)</span>
-                          </span>
-                        ) : isDeclined ? (
-                          <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-900 border border-rose-300 flex items-center gap-1">
-                            <span>❌ Declined by Renter (Bed Available)</span>
-                          </span>
-                        ) : isCancelled ? (
-                          <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 flex items-center gap-1">
-                            <span>⚠️ Cancelled by Renter (Bed Available)</span>
-                          </span>
-                        ) : isViewing ? (
-                          <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-900 border border-blue-200 uppercase tracking-wider flex items-center gap-1">
-                            <span>📅 Scheduled Viewing</span>
-                          </span>
-                        ) : (
-                          <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-800 border border-slate-200 uppercase tracking-wider flex items-center gap-1">
-                            <span>💬 Room Inquiry</span>
-                          </span>
-                        )}
+                    return (
+                      <div
+                        key={inq.id}
+                        className={`p-4 sm:p-5 rounded-3xl border bg-white shadow-2xs hover:shadow-xs transition-all space-y-3.5 ${
+                          isConfirmed
+                            ? 'border-emerald-300 border-l-4 border-l-emerald-500'
+                            : isCancelled || isDeclined
+                            ? 'border-rose-200 border-l-4 border-l-rose-400'
+                            : isViewing
+                            ? 'border-sky-300 border-l-4 border-l-[#4682B4]'
+                            : 'border-[#CFDEEA] border-l-4 border-l-indigo-500'
+                        }`}
+                      >
+                        {/* Top Metadata Row: Status Badge, Reply State & Timestamp */}
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {isConfirmed ? (
+                              <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 flex items-center gap-1">
+                                <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                <span>Confirmed Stay</span>
+                              </span>
+                            ) : isCancelled || isDeclined ? (
+                              <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-900 border border-rose-300 flex items-center gap-1">
+                                <AlertCircle className="w-3 h-3 text-rose-600" />
+                                <span>{isDeclined ? 'Declined by Renter' : 'Cancelled'}</span>
+                              </span>
+                            ) : isViewing ? (
+                              <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-sky-100 text-[#1B365D] border border-sky-300 flex items-center gap-1">
+                                <Calendar className="w-3 h-3 text-[#4682B4]" />
+                                <span>Scheduled Viewing</span>
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-900 border border-indigo-200 flex items-center gap-1">
+                                <MessageSquare className="w-3 h-3 text-indigo-600" />
+                                <span>Direct Message</span>
+                              </span>
+                            )}
 
-                        {inq.status === 'replied' ? (
-                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
-                            ✓ Replied
-                          </span>
-                        ) : isViewing && !isConfirmed && !isDeclined ? (
-                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
-                            ⏳ Needs Viewing Confirmation
-                          </span>
-                        ) : !isConfirmed && !isDeclined ? (
-                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-50 text-sky-800 border border-sky-200">
-                            ⏳ Pending Host Reply
-                          </span>
-                        ) : null}
-                      </div>
+                            {inq.status === 'replied' ? (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                ✓ Replied
+                              </span>
+                            ) : !isConfirmed && !isDeclined && !isCancelled ? (
+                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                                ⏳ Pending Reply
+                              </span>
+                            ) : null}
+                          </div>
 
-                      <span className="text-[11px] text-[#8C9E92]">
-                        {new Date(inq.createdAt).toLocaleDateString(undefined, { 
-                          month: 'short', 
-                          day: 'numeric', 
-                          hour: '2-digit', 
-                          minute: '2-digit' 
-                        })}
-                      </span>
-                    </div>
-
-                    {/* Listing & Renter Identity Header */}
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div>
-                        <h4 className="font-extrabold text-sm text-[#1B365D]">{inq.renterName}</h4>
-                        <p className="text-xs text-[#4A6B82] mt-0.5">
-                          📞 {inq.renterPhone} · ✉️ {inq.renterEmail}
-                        </p>
-                      </div>
-
-                      {inq.listingTitle && (
-                        <div className="text-left sm:text-right">
-                          <span className="text-[11px] font-bold text-[#1B365D] block">{inq.listingTitle}</span>
-                          {inq.listingAddress && (
-                            <span className="text-[10px] text-[#8C9E92] block">{inq.listingAddress}</span>
-                          )}
+                          <span className="text-[11px] text-[#8C9E92]">
+                            {new Date(inq.createdAt).toLocaleDateString(undefined, { 
+                              month: 'short', 
+                              day: 'numeric', 
+                              hour: '2-digit', 
+                              minute: '2-digit' 
+                            })}
+                          </span>
                         </div>
-                      )}
-                    </div>
 
-                    {/* Notice Callout from Renter if Host Notified */}
-                    {inq.hostNotified && (
-                      <div className="p-3 bg-amber-50 border border-amber-300 rounded-2xl flex items-start justify-between gap-2.5 text-xs text-amber-950">
-                        <div className="flex items-start gap-2">
-                          <Bell className="w-4 h-4 text-amber-700 shrink-0 mt-0.5 animate-bounce" />
+                        {/* Main Info Row: Tenant & Property Details */}
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-0.5">
+                          {/* Tenant Info */}
+                          <div className="flex items-center gap-3">
+                            <div className="w-9 h-9 rounded-2xl bg-[#1B365D] text-white font-extrabold text-xs flex items-center justify-center shrink-0 shadow-2xs">
+                              {inq.renterName.charAt(0).toUpperCase()}
+                            </div>
+                            <div>
+                              <h4 className="font-extrabold text-sm text-[#1B365D]">{inq.renterName}</h4>
+                              <p className="text-[11px] text-[#4A6B82]">
+                                {inq.renterPhone} · {inq.renterEmail}
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* Property Context & Relevant Badge */}
+                          <div className="text-left sm:text-right space-y-1">
+                            <div className="flex items-center sm:justify-end gap-1.5 text-xs font-bold text-[#1B365D]">
+                              <MapPin className="w-3.5 h-3.5 text-[#4682B4] shrink-0" />
+                              <span>{inq.listingTitle}</span>
+                            </div>
+
+                            {/* Contextual Chips */}
+                            <div className="flex items-center sm:justify-end gap-1.5 flex-wrap">
+                              {inq.preferredViewingDate && (
+                                <span className="text-[10px] font-semibold text-[#4682B4] bg-[#EAF2F8] px-2 py-0.5 rounded-lg border border-[#CFDEEA] flex items-center gap-1">
+                                  <Calendar className="w-3 h-3" />
+                                  <span>{inq.preferredViewingDate} {inq.preferredViewingTime ? `at ${inq.preferredViewingTime}` : ''}</span>
+                                </span>
+                              )}
+                              {inq.roomName && isConfirmed && (
+                                <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-lg border border-emerald-200 flex items-center gap-1">
+                                  <Bed className="w-3 h-3" />
+                                  <span>{inq.roomName}</span>
+                                </span>
+                              )}
+                              {inq.renterStatusNote && (isCancelled || isDeclined) && (
+                                <span className="text-[10px] text-rose-800 bg-rose-50 px-2 py-0.5 rounded-lg border border-rose-200 truncate max-w-[200px]" title={inq.renterStatusNote}>
+                                  "{inq.renterStatusNote}"
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Action Row: Clickable Message Icon & Quick Actions */}
+                        <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+                          {/* Left: Clickable Message Icon Button (Requirement 2) */}
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setActiveMessageInquiry(inq)}
+                              className="inline-flex items-center gap-2 py-1.5 px-3 rounded-xl bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#1B365D] border border-[#CFDEEA] hover:border-[#4682B4] font-bold text-xs transition cursor-pointer group shadow-2xs"
+                              title="Click to view and reply to message"
+                              aria-label={`View message from ${inq.renterName}`}
+                            >
+                              <MessageSquare className="w-4 h-4 text-[#4682B4] group-hover:scale-110 transition-transform" />
+                              <span>View Message</span>
+                              {inq.hostReply ? (
+                                <span className="w-2 h-2 rounded-full bg-emerald-500" title="Replied" />
+                              ) : (
+                                <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" title="Pending Reply" />
+                              )}
+                            </button>
+
+                            {/* Quick Call Button */}
+                            <a
+                              href={`tel:${inq.renterPhone}`}
+                              className="p-2 rounded-xl bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#4A6B82] hover:text-[#1B365D] border border-[#CFDEEA] transition cursor-pointer"
+                              title={`Call ${inq.renterName} (${inq.renterPhone})`}
+                            >
+                              <Phone className="w-3.5 h-3.5" />
+                            </a>
+                          </div>
+
+                          {/* Right: Primary Action (Confirm Stay or Status Tag) */}
                           <div>
-                            <span className="font-extrabold block text-amber-950">Update from Tenant:</span>
-                            <p className="leading-snug">{inq.hostNotificationMessage}</p>
+                            {!isConfirmed && !isDeclined && !isCancelled ? (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenConfirmStay(inq)}
+                                className="py-1.5 px-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs transition shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Confirm Stay &amp; Reserve Bed</span>
+                              </button>
+                            ) : isConfirmed ? (
+                              <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-xl border border-emerald-200 inline-flex items-center gap-1">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                <span>Bed Reserved</span>
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-medium text-slate-500 bg-slate-50 px-2.5 py-1 rounded-xl border border-slate-200">
+                                Bed Restored
+                              </span>
+                            )}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleDismissHostNotification(inq.id)}
-                          className="px-2.5 py-1 bg-white hover:bg-amber-100 border border-amber-300 rounded-xl font-bold text-[11px] text-amber-900 transition-colors shrink-0 cursor-pointer shadow-2xs"
-                        >
-                          Mark as Read
-                        </button>
                       </div>
-                    )}
-
-                    {/* Scheduled Viewing Detail Callout */}
-                    {(inq.preferredViewingDate || inq.targetMoveInDate) && (
-                      <div className="p-3 bg-[#F6F9FB] rounded-2xl border border-[#CFDEEA] text-xs text-[#1B365D] grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {inq.preferredViewingDate && (
-                          <div className="flex items-center gap-1.5 font-medium">
-                            <span className="font-bold text-[#4682B4]">Requested Viewing:</span>
-                            <span>{inq.preferredViewingDate} {inq.preferredViewingTime ? `at ${inq.preferredViewingTime}` : ''}</span>
-                          </div>
-                        )}
-                        {inq.targetMoveInDate && (
-                          <div className="flex items-center gap-1.5 font-medium">
-                            <span className="font-bold text-[#4682B4]">Target Move-In:</span>
-                            <span>{inq.targetMoveInDate}</span>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Confirmed Stay Active Callout */}
-                    {isConfirmed && (
-                      <div className="p-3.5 bg-emerald-50 rounded-2xl border border-emerald-200 text-xs text-emerald-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-1.5 font-extrabold text-emerald-900">
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                            <span>Stay Confirmed &amp; 1 Bed Reserved</span>
-                          </div>
-                          <p className="text-[11px] text-emerald-800">
-                            Room: <strong className="text-emerald-950">{inq.roomName || 'Assigned Room'}</strong> · 1 Bed Deducted from Inventory · Renter Notified
-                          </p>
-                          {inq.stayConfirmedAt && (
-                            <span className="text-[10px] text-emerald-700 block">
-                              Confirmed on {new Date(inq.stayConfirmedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
-                            </span>
-                          )}
-                        </div>
-                        <span className="px-2.5 py-1 bg-white text-emerald-800 font-bold text-[11px] rounded-xl border border-emerald-200 self-start sm:self-auto shadow-2xs">
-                          ✓ Active Reservation
-                        </span>
-                      </div>
-                    )}
-
-                    {/* Declined / Cancelled by Renter Callout */}
-                    {(isDeclined || isCancelled) && (
-                      <div className="p-3.5 bg-rose-50/80 rounded-2xl border border-rose-200 text-xs text-rose-950 space-y-1">
-                        <div className="flex items-center gap-1.5 font-bold text-rose-900">
-                          <AlertCircle className="w-4 h-4 text-rose-600" />
-                          <span>{isDeclined ? 'Renter Declined This Stay' : 'Renter Cancelled Request'}</span>
-                        </div>
-                        {inq.renterStatusNote && (
-                          <p className="text-[11px] text-rose-800 italic">
-                            Reason: "{inq.renterStatusNote}"
-                          </p>
-                        )}
-                        <p className="text-[10px] text-emerald-800 font-bold pt-0.5 flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>1 Bed was restored and is available again for other boarders!</span>
-                        </p>
-                      </div>
-                    )}
-
-                    {/* Tenant's Message Content */}
-                    <div className="p-3 bg-white rounded-2xl border border-[#EAF2F8] text-xs text-[#2A4736] leading-relaxed">
-                      <span className="font-bold text-[#1B365D] block mb-1">Message from Tenant:</span>
-                      "{inq.message}"
-                    </div>
-
-                    {/* Host Reply or Reply Form */}
-                    {inq.hostReply ? (
-                      <div className="p-3.5 bg-[#EAF2F8] rounded-2xl border border-[#4682B4]/40 text-xs text-[#1B365D]">
-                        <span className="font-bold text-[#1B365D] block mb-0.5">Your Response:</span>
-                        <p className="leading-relaxed">{inq.hostReply}</p>
-                      </div>
-                    ) : (
-                      <div className="space-y-2 pt-1 border-t border-[#F6F9FB]">
-                        <label className="block text-[11px] font-bold text-[#1B365D]">
-                          Reply to {inq.renterName} (Confirm viewing or answer questions):
-                        </label>
-                        <div className="flex flex-col sm:flex-row gap-2">
-                          <input
-                            type="text"
-                            placeholder={isViewing ? "e.g. Viewing confirmed! Please meet Ate Nena at the gate..." : "e.g. Yes, fiber wifi is included and we have laundry slots..."}
-                            value={replyTextMap[inq.id] || ''}
-                            onChange={(e) => setReplyTextMap({ ...replyTextMap, [inq.id]: e.target.value })}
-                            className="flex-1 text-xs p-2.5 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl focus:outline-hidden focus:border-[#4682B4]"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleReplyInquiry(inq.id)}
-                            className="py-2 px-4 bg-[#1B365D] text-white rounded-xl font-bold text-xs hover:bg-[#132846] transition-colors shrink-0 cursor-pointer shadow-2xs"
-                          >
-                            Send Reply
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Stay Confirmation Action for Host */}
-                    {!isConfirmed && !isDeclined && (
-                      <div className="pt-2 border-t border-[#F6F9FB] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
-                        <span className="text-[11px] text-[#4A6B82]">
-                          Ready to officially accept this renter?
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenConfirmStay(inq)}
-                          className="py-2 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs transition shadow-2xs flex items-center justify-center gap-1.5 cursor-pointer"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          <span>✓ Confirm Stay &amp; Reserve Bed</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              });
+                    );
+                  })}
+                </div>
+              );
             })()
           )}
+
+          {/* Dedicated Message Viewer Modal (Opens when message icon is clicked) */}
+          <InquiryMessageModal
+            isOpen={!!activeMessageInquiry}
+            inquiry={activeMessageInquiry}
+            isHost={true}
+            onClose={() => setActiveMessageInquiry(null)}
+            onReply={(inqId, text) => handleReplyInquiry(inqId, text)}
+            onConfirmStay={(inq) => handleOpenConfirmStay(inq)}
+          />
         </div>
       )}
 

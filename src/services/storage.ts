@@ -202,6 +202,23 @@ const DEFAULT_SEED_INQUIRIES: Inquiry[] = [
     hostReply: 'No curfew for night shift workers with valid company ID! We provide 24/7 keycard RFID access.',
     createdAt: new Date(Date.now() - 3600000 * 42).toISOString(),
   },
+  {
+    id: 'inq-cancel-5',
+    listingId: 'bh-lapu-1',
+    listingTitle: 'Mactan Coastal Boarding House',
+    listingAddress: 'Pajo, Lapu-Lapu City, Cebu',
+    renterId: 'renter-5',
+    renterName: 'Christian Dave Oyao',
+    renterEmail: 'christian.oyao@gmail.com',
+    renterPhone: '+63 915 782 4410',
+    hostId: 'host-1',
+    type: 'schedule_viewing',
+    preferredViewingDate: 'Friday at 3:00 PM',
+    message: 'Hello host, I scheduled a viewing for room 2, but unfortunately my university class schedule moved to another campus.',
+    status: 'cancelled_by_renter',
+    renterStatusNote: 'Relocating to another campus in Talamban.',
+    createdAt: new Date(Date.now() - 3600000 * 50).toISOString(),
+  },
 ];
 
 class SupabaseStorageAdapter {
