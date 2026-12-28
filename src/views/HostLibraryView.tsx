@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { BoardingHouseListing, UserProfile } from '../types';
 import { storageService } from '../services/storage';
+import { PROPERTY_TYPES, normalizePropertyType, matchesPropertyTypeFilter } from '../utils/propertyTypes';
 
 interface Props {
   currentUser: UserProfile;
@@ -25,6 +26,7 @@ export const HostLibraryView: React.FC<Props> = ({
   onEditListing,
 }) => {
   const [searchFilter, setSearchFilter] = useState('');
+  const [selectedPropertyType, setSelectedPropertyType] = useState<string>('all');
   const [editingRoom, setEditingRoom] = useState<{
     listingId: string;
     roomId: string;
@@ -34,6 +36,7 @@ export const HostLibraryView: React.FC<Props> = ({
   } | null>(null);
   const [newBedCount, setNewBedCount] = useState<number>(0);
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
+  const [errorFeedback, setErrorFeedback] = useState<string | null>(null);
 
   // Delete Property State
   const [listingToDelete, setListingToDelete] = useState<BoardingHouseListing | null>(null);
@@ -44,11 +47,16 @@ export const HostLibraryView: React.FC<Props> = ({
   const totalRooms = hostListings.reduce((acc, l) => acc + (l.rooms?.length || 0), 0);
   const totalAvailableBeds = hostListings.reduce((acc, l) => acc + (l.totalAvailableBeds || 0), 0);
 
-  const filteredListings = hostListings.filter(l => 
-    l.title.toLowerCase().includes(searchFilter.toLowerCase()) ||
-    l.barangay.toLowerCase().includes(searchFilter.toLowerCase()) ||
-    l.city.toLowerCase().includes(searchFilter.toLowerCase())
-  );
+  const filteredListings = hostListings.filter(l => {
+    if (!matchesPropertyTypeFilter(l.propertyType, selectedPropertyType)) return false;
+    const q = searchFilter.toLowerCase();
+    return (
+      l.title.toLowerCase().includes(q) ||
+      l.barangay.toLowerCase().includes(q) ||
+      l.city.toLowerCase().includes(q) ||
+      (l.propertyType || '').toLowerCase().includes(q)
+    );
+  });
 
   const handleOpenBedEditor = (listing: BoardingHouseListing, roomId: string) => {
     const room = listing.rooms.find(r => r.id === roomId);
@@ -77,7 +85,8 @@ export const HostLibraryView: React.FC<Props> = ({
       setTimeout(() => setStatusFeedback(null), 3000);
       onRefresh();
     } catch (err: any) {
-      alert(err.message || 'Failed to update bed count');
+      setErrorFeedback(err.message || 'Failed to update bed count');
+      setTimeout(() => setErrorFeedback(null), 4500);
     }
   };
 
@@ -91,7 +100,8 @@ export const HostLibraryView: React.FC<Props> = ({
       setTimeout(() => setStatusFeedback(null), 3500);
       onRefresh();
     } catch (err: any) {
-      alert(err.message || 'Failed to delete property');
+      setErrorFeedback(err.message || 'Failed to delete property');
+      setTimeout(() => setErrorFeedback(null), 4500);
     } finally {
       setIsDeleting(false);
     }
@@ -112,16 +122,16 @@ export const HostLibraryView: React.FC<Props> = ({
             </span>
           </div>
           <p className="text-xs text-[#4A6B82] mt-1">
-            Boarding houses and rooms registered under your host account.
+            Boarding houses, apartments, condominiums, studios, and townhouses under your host account.
           </p>
         </div>
 
         <button
           onClick={onOpenCreateWizard}
-          className="py-2.5 px-4 bg-[#1B365D] hover:bg-[#132846] text-white rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-colors shrink-0"
+          className="py-2.5 px-4 bg-[#1B365D] hover:bg-[#132846] text-white rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-colors shrink-0 whitespace-nowrap cursor-pointer"
         >
           <Plus className="w-4 h-4 text-[#5B9BD5]" />
-          <span>Add New Boarding House</span>
+          <span>Add New Property</span>
         </button>
       </div>
 
@@ -129,6 +139,13 @@ export const HostLibraryView: React.FC<Props> = ({
         <div className="p-3 bg-[#EAF2F8] border border-[#4682B4] rounded-2xl text-xs text-[#1B365D] font-semibold flex items-center gap-2 animate-in fade-in">
           <CheckCircle2 className="w-4 h-4 text-[#4682B4] shrink-0" />
           <span>{statusFeedback}</span>
+        </div>
+      )}
+
+      {errorFeedback && (
+        <div className="p-3 bg-rose-50 border border-rose-300 rounded-2xl text-xs text-rose-800 font-semibold flex items-center gap-2 animate-in fade-in">
+          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+          <span>{errorFeedback}</span>
         </div>
       )}
 
@@ -148,17 +165,43 @@ export const HostLibraryView: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Filter / Search if multiple properties */}
+      {/* Property Type Filter & Search if multiple properties */}
       {hostListings.length > 0 && (
-        <div className="relative">
-          <Search className="w-4 h-4 text-[#8C9E92] absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchFilter}
-            onChange={(e) => setSearchFilter(e.target.value)}
-            placeholder="Search your added boarding houses by name or barangay..."
-            className="w-full pl-9 pr-4 py-2.5 bg-white border border-[#CFDEEA] rounded-2xl text-xs focus:outline-none focus:border-[#4682B4]"
-          />
+        <div className="space-y-2.5">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto no-scrollbar">
+            <button
+              type="button"
+              onClick={() => setSelectedPropertyType('all')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                selectedPropertyType === 'all' ? 'bg-white text-[#1B365D] shadow-sm' : 'text-[#4A6B82] hover:text-[#1B365D]'
+              }`}
+            >
+              All Types
+            </button>
+            {PROPERTY_TYPES.map((type) => (
+              <button
+                key={type}
+                type="button"
+                onClick={() => setSelectedPropertyType(selectedPropertyType === type ? 'all' : type)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  selectedPropertyType === type ? 'bg-white text-[#1B365D] shadow-sm' : 'text-[#4A6B82] hover:text-[#1B365D]'
+                }`}
+              >
+                {type}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative">
+            <Search className="w-4 h-4 text-[#8C9E92] absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchFilter}
+              onChange={(e) => setSearchFilter(e.target.value)}
+              placeholder="Search your properties by name, type, or barangay..."
+              className="w-full pl-9 pr-4 py-2.5 bg-white border border-[#CFDEEA] rounded-2xl text-xs focus:outline-none focus:border-[#4682B4]"
+            />
+          </div>
         </div>
       )}
 
@@ -221,12 +264,16 @@ export const HostLibraryView: React.FC<Props> = ({
                       </span>
                     </div>
 
+                    <p className="text-[11px] font-medium text-[#4A6B82] mt-0.5">
+                      {normalizePropertyType(listing.propertyType)}
+                    </p>
+
                     <p className="text-xs text-[#4A6B82] flex items-center gap-1 mt-0.5">
                       <MapPin className="w-3.5 h-3.5 text-[#4682B4] shrink-0" />
                       <span>{listing.barangay}, {listing.city} ({listing.nearbyLandmark})</span>
                     </p>
 
-                    <p className="text-xs font-semibold text-[#1B365D] mt-1">
+                    <p className="text-xs font-semibold text-[#1B365D] mt-1 tabular-nums">
                       ₱{listing.minMonthlyRent.toLocaleString()} - ₱{listing.maxMonthlyRent.toLocaleString()} / mo
                     </p>
                   </div>
@@ -305,8 +352,8 @@ export const HostLibraryView: React.FC<Props> = ({
 
       {/* Bed Count Quick Editor Modal */}
       {editingRoom && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-5 shadow-2xl border border-[#CFDEEA] space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-sm w-full max-h-[90dvh] overflow-y-auto p-5 shadow-2xl border border-[#CFDEEA] space-y-4 my-auto">
             <div>
               <h3 className="font-extrabold text-base text-[#1B365D]">Update Available Beds</h3>
               <p className="text-xs text-[#4A6B82] mt-0.5">{editingRoom.roomName}</p>
@@ -355,8 +402,8 @@ export const HostLibraryView: React.FC<Props> = ({
 
       {/* Delete Property Confirmation Modal */}
       {listingToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-red-200 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto animate-in fade-in">
+          <div className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-6 shadow-2xl border border-red-200 space-y-4 my-auto">
             <div className="w-12 h-12 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center mx-auto">
               <Trash2 className="w-6 h-6" />
             </div>

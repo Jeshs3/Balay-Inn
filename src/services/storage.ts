@@ -6,27 +6,29 @@ import {
   ListingReport, 
   AuditLog, 
   VerificationChecks,
-  ListingStatus 
+  ListingStatus,
+  RoomType
 } from '../types';
-import { supabase } from '../lib/supabaseClient';
-import { 
-  mapListingFromSupabase, 
-  mapListingToSupabase, 
-  mapRoomFromSupabase, 
-  mapRoomToSupabase,
+import { supabase, supabaseUrl } from '../lib/supabaseClient';
+import {
+  mapListingFromSupabase,
+  mapListingToSupabase,
   mapInquiryFromSupabase,
   mapInquiryToSupabase,
   mapReportFromSupabase,
   mapReportToSupabase,
+  mapReportStatusToDb,
   mapAuditLogFromSupabase,
   mapAuditLogToSupabase,
   mapProfileFromSupabase,
   mapProfileToSupabase,
-  mapUserRowToProfile
+  isValidUuid,
 } from './mappers';
-import { saveUserToSupabase } from './userService';
+import { saveUserToSupabase, checkAdminMembership } from './userService';
 import { uploadDataUrlToStorage } from './storageService';
 import { updateListing, deleteListing } from './listingService';
+import { createNotification } from './notificationService';
+import { sendMessage } from './messageService';
 import { CHARACTER_AVATARS } from '../utils/characterAvatars';
 import { formatCapitalizedName } from '../utils/nameFormatter';
 
@@ -35,9 +37,29 @@ export * from './profileService';
 export * from './userService';
 export * from './listingService';
 export * from './inquiryService';
+export * from './messageService';
+export * from './notificationService';
+export * from './verificationDocumentService';
 export * from './reportService';
 export * from './auditService';
 export * from './storageService';
+export * from './phoneVerificationService';
+
+const SUPABASE_PROJECT_MARKER_KEY = 'balayinn_supabase_project_url';
+
+// Purge browser-cached records from any previous Supabase project so old database rows never leak through
+if (typeof window !== 'undefined') {
+  try {
+    const storedUrl = localStorage.getItem(SUPABASE_PROJECT_MARKER_KEY);
+    if (storedUrl !== supabaseUrl) {
+      localStorage.removeItem('balayinn_custom_listings');
+      localStorage.removeItem('balayinn_inquiries');
+      localStorage.removeItem('balayinn_reports');
+      localStorage.removeItem('balayinn_current_user');
+      localStorage.setItem(SUPABASE_PROJECT_MARKER_KEY, supabaseUrl);
+    }
+  } catch {}
+}
 
 export const GUEST_USER_PROFILE: UserProfile = {
   id: 'guest',
@@ -110,116 +132,22 @@ export const DEMO_USERS: Record<UserRole, UserProfile> = {
   },
 };
 
-const DEFAULT_SEED_INQUIRIES: Inquiry[] = [
-  {
-    id: 'inq-viewing-1',
-    listingId: 'bh-lapu-1',
-    listingTitle: 'Mactan Coastal Boarding House',
-    listingAddress: 'Pajo, Lapu-Lapu City, Cebu',
-    renterId: 'renter-1',
-    renterName: 'Maria Angelica Santos',
-    renterEmail: 'angelica.santos@cit.edu',
-    renterPhone: '+63 917 842 1923',
-    hostId: 'host-1',
-    type: 'schedule_viewing',
-    preferredViewingDate: 'Tomorrow at 2:00 PM',
-    preferredViewingTime: '2:00 PM',
-    targetMoveInDate: 'Next Monday',
-    message: 'Maayong adlaw! I am an engineering student at CIT-U. I would like to schedule an in-person viewing of your available room. Are visitors allowed on weekends?',
-    status: 'viewing_scheduled',
-    roomId: 'bh-lapu-1-r1',
-    roomName: '2-Person Aircon Room',
-    createdAt: new Date(Date.now() - 3600000 * 3).toISOString(),
-  },
-  {
-    id: 'inq-confirmed-demo',
-    listingId: 'bh-lapu-1',
-    listingTitle: 'Mactan Coastal Boarding House',
-    listingAddress: 'Pajo, Lapu-Lapu City, Cebu',
-    renterId: 'renter-1',
-    renterName: 'Maria Angelica Santos',
-    renterEmail: 'angelica.santos@cit.edu',
-    renterPhone: '+63 917 842 1923',
-    hostId: 'host-1',
-    type: 'apply',
-    targetMoveInDate: 'Next Monday',
-    message: 'I am taking this room for next semester! Advance and security deposit are ready.',
-    status: 'stay_confirmed',
-    roomId: 'bh-lapu-1-r1',
-    roomName: '2-Person Aircon Room',
-    bedDeducted: true,
-    stayConfirmedAt: new Date(Date.now() - 3600000 * 5).toISOString(),
-    renterNotified: true,
-    renterNotificationMessage: 'Host confirmed your stay for "Mactan Coastal Boarding House"! 1 bed has been officially reserved for you.',
-    createdAt: new Date(Date.now() - 3600000 * 10).toISOString(),
-  },
-  {
-    id: 'inq-msg-2',
-    listingId: 'bh-itpark-1',
-    listingTitle: 'Cebu IT Park Haven Bedspace',
-    listingAddress: 'Apas, Cebu City, Cebu',
-    renterId: 'renter-2',
-    renterName: 'Kenneth Bryan Lim',
-    renterEmail: 'kenneth.lim@workmail.ph',
-    renterPhone: '+63 928 554 8102',
-    hostId: 'host-1',
-    type: 'inquiry',
-    message: 'Hi host! Is the WiFi dedicated fiber line? Also inquiring if electric rice cookers or kettles are allowed in the room.',
-    status: 'pending',
-    createdAt: new Date(Date.now() - 3600000 * 14).toISOString(),
-  },
-  {
-    id: 'inq-viewing-3',
-    listingId: 'bh-lapu-1',
-    listingTitle: 'Mactan Coastal Boarding House',
-    listingAddress: 'Pajo, Lapu-Lapu City, Cebu',
-    renterId: 'renter-3',
-    renterName: 'Janine Rose Dela Cruz',
-    renterEmail: 'janine.delacruz@gmail.com',
-    renterPhone: '+63 945 119 7784',
-    hostId: 'host-1',
-    type: 'schedule_viewing',
-    preferredViewingDate: 'Saturday at 10:30 AM',
-    preferredViewingTime: '10:30 AM',
-    targetMoveInDate: '1st of next month',
-    message: 'Good day po! I would like to view the solo room with private CR this Saturday morning. My guardian will accompany me.',
-    status: 'pending',
-    createdAt: new Date(Date.now() - 3600000 * 26).toISOString(),
-  },
-  {
-    id: 'inq-msg-4',
-    listingId: 'bh-fuente-1',
-    listingTitle: 'Fuente Osmeña Dormitory & Transient',
-    listingAddress: 'Capitol Site, Cebu City, Cebu',
-    renterId: 'renter-4',
-    renterName: 'Joshua Alcantara',
-    renterEmail: 'joshua.alcantara@bpo.cebu.ph',
-    renterPhone: '+63 939 602 3319',
-    hostId: 'host-1',
-    type: 'inquiry',
-    message: 'Hello! What are the curfew hours for night shift BPO employees? I usually arrive around 4:30 AM.',
-    status: 'replied',
-    hostReply: 'No curfew for night shift workers with valid company ID! We provide 24/7 keycard RFID access.',
-    createdAt: new Date(Date.now() - 3600000 * 42).toISOString(),
-  },
-  {
-    id: 'inq-cancel-5',
-    listingId: 'bh-lapu-1',
-    listingTitle: 'Mactan Coastal Boarding House',
-    listingAddress: 'Pajo, Lapu-Lapu City, Cebu',
-    renterId: 'renter-5',
-    renterName: 'Christian Dave Oyao',
-    renterEmail: 'christian.oyao@gmail.com',
-    renterPhone: '+63 915 782 4410',
-    hostId: 'host-1',
-    type: 'schedule_viewing',
-    preferredViewingDate: 'Friday at 3:00 PM',
-    message: 'Hello host, I scheduled a viewing for room 2, but unfortunately my university class schedule moved to another campus.',
-    status: 'cancelled_by_renter',
-    renterStatusNote: 'Relocating to another campus in Talamban.',
-    createdAt: new Date(Date.now() - 3600000 * 50).toISOString(),
-  },
-];
+const generateUuid = (): string => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+};
+
+const logSupabaseWriteError = (context: string, result: { error?: any } | null | undefined) => {
+  if (result?.error) {
+    console.warn(`[Supabase ${context}]`, result.error.message || result.error);
+  }
+};
 
 class SupabaseStorageAdapter {
   private currentUser: UserProfile = (() => {
@@ -256,13 +184,13 @@ class SupabaseStorageAdapter {
         const stored = localStorage.getItem('balayinn_inquiries');
         if (stored) {
           const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) {
+          if (Array.isArray(parsed)) {
             return parsed;
           }
         }
       } catch {}
     }
-    return DEFAULT_SEED_INQUIRIES;
+    return [];
   })();
   private reportsCache: ListingReport[] = (() => {
     if (typeof window !== 'undefined') {
@@ -270,26 +198,13 @@ class SupabaseStorageAdapter {
         const stored = localStorage.getItem('balayinn_reports');
         if (stored) {
           const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) {
+          if (Array.isArray(parsed)) {
             return parsed;
           }
         }
       } catch {}
     }
-    return [
-      {
-        id: 'rep-seed-1',
-        listingId: 'bh-lapu-1',
-        listingTitle: 'Mactan Coastal Boarding House',
-        hostId: 'host-1',
-        reporterId: 'renter-demo-report',
-        reporterName: 'Carlos P. (Verified Renter)',
-        reason: 'misleading_price',
-        details: 'The listing stated ₱2,500 monthly rent, but during inquiry the host asked for an additional ₱1,500 maintenance fee not disclosed on the app.',
-        status: 'pending_review',
-        createdAt: new Date(Date.now() - 3600000 * 5).toISOString(),
-      }
-    ];
+    return [];
   })();
   private auditLogsCache: AuditLog[] = [];
   private guestSavedIds: string[] = [];
@@ -337,67 +252,68 @@ class SupabaseStorageAdapter {
     }
 
     try {
-      // 1. Sync session from Supabase Auth & public.users table
+      // 1. Sync session from Supabase Auth, public.user_profiles, and public.admin_users
       const { data: { session } } = await supabase.auth.getSession();
       if (session?.user) {
-        const userEmail = session.user.email?.toLowerCase();
-        let userRow: any = null;
-        if (userEmail) {
-          const { data } = await supabase
-            .from('users')
+        const [{ data: profileRow }, isAdminMember] = await Promise.all([
+          supabase
+            .from('user_profiles')
             .select('*')
-            .eq('email_ad', userEmail)
-            .maybeSingle();
-          userRow = data;
-        }
+            .eq('user_id', session.user.id)
+            .maybeSingle(),
+          checkAdminMembership(session.user.id),
+        ]);
 
-        const { data: profileRow } = await supabase
-          .from('user_profiles')
-          .select('*')
-          .eq('id', session.user.id)
-          .maybeSingle();
+        const appMetaAdmin =
+          String(session.user.app_metadata?.role || '').trim().toLowerCase() === 'admin' ||
+          session.user.app_metadata?.is_admin === true;
 
-        if (userRow) {
-          const mapped = mapUserRowToProfile(userRow);
+        if (profileRow) {
+          const mapped = mapProfileFromSupabase(profileRow);
+          if (isAdminMember || appMetaAdmin || profileRow.is_admin === true) {
+            mapped.role = 'admin';
+            mapped.isHost = false;
+          }
           this.currentUser = {
             ...mapped,
             id: session.user.id,
-            avatar: profileRow?.avatar || (mapped.role === 'host' ? CHARACTER_AVATARS[1].svgDataUri : CHARACTER_AVATARS[0].svgDataUri),
-            characterId: profileRow?.character_id || (mapped.role === 'host' ? 'host-carlos' : 'student-maria'),
-            savedListingIds: profileRow?.saved_listing_ids || [],
+            avatar:
+              mapped.avatar ||
+              (mapped.role === 'host'
+                ? CHARACTER_AVATARS[1].svgDataUri
+                : CHARACTER_AVATARS[0].svgDataUri),
+            characterId: mapped.characterId || (mapped.role === 'host' ? 'host-carlos' : 'student-maria'),
+            isPhoneVerified: Boolean(session.user.phone_confirmed_at || mapped.isPhoneVerified),
+            isEmailVerified: Boolean(mapped.isEmailVerified),
           };
           if (typeof window !== 'undefined') {
             try {
               localStorage.setItem('balayinn_current_user', JSON.stringify(this.currentUser));
             } catch {}
           }
-        } else if (profileRow) {
-          this.currentUser = mapProfileFromSupabase(profileRow);
-          if (typeof window !== 'undefined') {
-            try {
-              localStorage.setItem('balayinn_current_user', JSON.stringify(this.currentUser));
-            } catch {}
-          }
-          if (this.currentUser.email) {
-            saveUserToSupabase({
-              name: this.currentUser.name,
-              contact_no: this.currentUser.phone || '',
-              email_ad: this.currentUser.email,
-              role: this.currentUser.role,
-            }).catch(() => {});
-          }
         } else {
-          const selectedRole = (sessionStorage.getItem("selectedRole") as UserRole) || 'renter';
-          const name = session.user.user_metadata?.name || session.user.user_metadata?.full_name || session.user.email?.split('@')[0] || 'User';
+          const rawRole = sessionStorage.getItem('selectedRole') as UserRole | null;
+          const selectedRole: UserRole =
+            isAdminMember || appMetaAdmin
+              ? 'admin'
+              : rawRole === 'host'
+              ? 'host'
+              : 'renter';
+          const name =
+            session.user.user_metadata?.full_name ||
+            session.user.user_metadata?.name ||
+            session.user.email?.split('@')[0] ||
+            'User';
           const email_ad = session.user.email || '';
           const contact_no = session.user.phone || session.user.user_metadata?.phone || '';
 
           this.currentUser = {
             id: session.user.id,
-            name,
+            name: formatCapitalizedName(name),
             email: email_ad,
             phone: contact_no,
-            isPhoneVerified: Boolean(session.user.user_metadata?.is_phone_verified),
+            isPhoneVerified: Boolean(session.user.phone_confirmed_at),
+            isEmailVerified: false,
             role: selectedRole,
             isHost: selectedRole === 'host',
             savedListingIds: [],
@@ -413,6 +329,7 @@ class SupabaseStorageAdapter {
 
           if (email_ad) {
             saveUserToSupabase({
+              user_id: session.user.id,
               name,
               contact_no,
               email_ad,
@@ -422,10 +339,10 @@ class SupabaseStorageAdapter {
         }
       }
 
-      // 2. Fetch live listings from Supabase
+      // 2. Fetch live properties from Supabase
       await this.refreshListingsFromSupabase();
 
-      // 3. Fetch inquiries & reports if user authenticated
+      // 3. Fetch viewing requests, reports & audit logs if authenticated
       if (this.currentUser.role !== 'guest') {
         await this.refreshInquiriesFromSupabase();
       }
@@ -440,43 +357,14 @@ class SupabaseStorageAdapter {
 
   public async refreshListingsFromSupabase(): Promise<BoardingHouseListing[]> {
     try {
-      let { data, error } = await supabase
-        .from('boarding_house_listings')
-        .select('*, room_types(*), listing_photos(*)');
+      const { data, error } = await supabase
+        .from('properties')
+        .select('*')
+        .order('created_at', { ascending: false });
 
-      if (error) {
-        // Fallback to select without relations if relations or FKs aren't set
-        const fbRes = await supabase.from('boarding_house_listings').select('*');
-        if (!fbRes.error && fbRes.data) {
-          data = fbRes.data;
-          error = null;
-        } else {
-          // Fallback to alternative table names in case user named the table differently
-          const candidates = ['boarding_houses', 'properties', 'listings', 'boardinghouses'];
-          for (const cand of candidates) {
-            const candRes = await supabase.from(cand).select('*');
-            if (!candRes.error && candRes.data) {
-              data = candRes.data;
-              error = null;
-              break;
-            }
-          }
-        }
-      }
-
-      if (!error && data && data.length > 0) {
-        const liveListings = data.map(row => {
-          const rawRooms = Array.isArray(row.room_types) ? row.room_types : (Array.isArray(row.rooms) ? row.rooms : []);
-          const rooms = rawRooms.map(mapRoomFromSupabase);
-          const rawPhotos = Array.isArray(row.listing_photos) 
-            ? row.listing_photos.map((p: any) => p.photo_url || p.url) 
-            : (Array.isArray(row.photos) ? row.photos : []);
-          return mapListingFromSupabase(row, rooms, rawPhotos);
-        });
-
-        const liveIds = new Set(liveListings.map(l => l.id));
-        const nonLive = this.listingsCache.filter(l => !liveIds.has(l.id));
-        this.listingsCache = [...liveListings, ...nonLive];
+      if (!error && Array.isArray(data)) {
+        const liveListings = data.map((row) => mapListingFromSupabase(row));
+        this.listingsCache = liveListings;
         this.saveListingsLocally();
       }
       return this.listingsCache;
@@ -488,43 +376,86 @@ class SupabaseStorageAdapter {
 
   public async refreshInquiriesFromSupabase(): Promise<Inquiry[]> {
     try {
-      let query = supabase.from('inquiries').select('*').order('created_at', { ascending: false });
+      let query = supabase
+        .from('viewing_requests')
+        .select('*')
+        .order('created_at', { ascending: false });
+
       if (this.currentUser.role === 'host') {
-        query = query.eq('host_id', this.currentUser.id);
-      } else if (this.currentUser.role === 'renter') {
-        query = query.eq('renter_id', this.currentUser.id);
+        const hostPropertyIds = this.listingsCache
+          .filter(
+            (l) =>
+              l.hostId === this.currentUser.id ||
+              l.ownerId === this.currentUser.id ||
+              l.posterId === this.currentUser.id
+          )
+          .map((l) => l.id)
+          .filter((id) => isValidUuid(id));
+
+        if (hostPropertyIds.length === 0) {
+          this.inquiriesCache = [];
+          this.saveInquiriesLocally();
+          return [];
+        }
+        query = query.in('property_id', hostPropertyIds);
+      } else if (this.currentUser.role === 'renter' && isValidUuid(this.currentUser.id)) {
+        query = query.eq('user_id', this.currentUser.id);
       }
 
       const { data, error } = await query;
-      if (!error && data) {
-        this.inquiriesCache = data.map(mapInquiryFromSupabase);
+      if (!error && Array.isArray(data)) {
+        const listingLookup = new Map(this.listingsCache.map((l) => [l.id, l]));
+        this.inquiriesCache = data.map((row) => {
+          const listing = listingLookup.get(row.property_id);
+          return mapInquiryFromSupabase(row, {
+            title: listing?.title,
+            address: listing ? `${listing.barangay}, ${listing.city}` : undefined,
+            hostId: listing?.hostId,
+          });
+        });
+        this.saveInquiriesLocally();
       }
       return this.inquiriesCache;
-    } catch (e) {
+    } catch {
       return this.inquiriesCache;
     }
   }
 
   public async refreshReportsFromSupabase(): Promise<ListingReport[]> {
     try {
-      const { data, error } = await supabase.from('listing_reports').select('*').order('created_at', { ascending: false });
-      if (!error && data) {
+      const { data, error } = await supabase
+        .from('reports')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        console.warn('refreshReportsFromSupabase error:', error.message);
+      } else if (data) {
         this.reportsCache = data.map(mapReportFromSupabase);
       }
       return this.reportsCache;
-    } catch (e) {
+    } catch (err) {
+      console.warn('refreshReportsFromSupabase exception:', err);
       return this.reportsCache;
     }
   }
 
   public async refreshAuditLogsFromSupabase(): Promise<AuditLog[]> {
     try {
-      const { data, error } = await supabase.from('audit_logs').select('*').order('timestamp', { ascending: false }).limit(100);
-      if (!error && data) {
+      const { data, error } = await supabase
+        .from('audit_logs')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(100);
+
+      if (error) {
+        console.warn('refreshAuditLogsFromSupabase error:', error.message);
+      } else if (data) {
         this.auditLogsCache = data.map(mapAuditLogFromSupabase);
       }
       return this.auditLogsCache;
-    } catch (e) {
+    } catch (err) {
+      console.warn('refreshAuditLogsFromSupabase exception:', err);
       return this.auditLogsCache;
     }
   }
@@ -534,7 +465,7 @@ class SupabaseStorageAdapter {
     return this.currentUser;
   }
 
-  public setCurrentUser(user: UserProfile): void {
+  public setCurrentUser(user: UserProfile, skipRemoteUpsert = false): void {
     if (user && user.name) {
       user.name = formatCapitalizedName(user.name);
     }
@@ -548,16 +479,11 @@ class SupabaseStorageAdapter {
         }
       } catch {}
     }
-    if (user.id !== 'guest') {
-      if (user.email) {
-        saveUserToSupabase({
-          name: user.name,
-          contact_no: user.phone || '',
-          email_ad: user.email,
-          role: user.role,
-        }).catch((err: any) => console.warn('Sync to public.users table notice:', err));
-      }
-      supabase.from('user_profiles').upsert(mapProfileToSupabase(user)).then();
+    if (!skipRemoteUpsert && user.id !== 'guest' && user.role !== 'guest' && isValidUuid(user.id)) {
+      supabase
+        .from('user_profiles')
+        .upsert(mapProfileToSupabase(user), { onConflict: 'user_id' })
+        .then((res) => logSupabaseWriteError('user_profiles.upsert', res));
     }
   }
 
@@ -585,8 +511,8 @@ class SupabaseStorageAdapter {
       id: 'renter-' + Date.now().toString(36),
       name: capitalized,
       email: email.trim() || 'renter@example.ph',
-      phone: phone?.trim() || '+63 917 234 5678',
-      isPhoneVerified: Boolean(phone),
+      phone: phone?.trim() || '',
+      isPhoneVerified: false,
       avatar: CHARACTER_AVATARS[0].svgDataUri,
       characterId: 'student-maria',
       role: 'renter',
@@ -608,8 +534,8 @@ class SupabaseStorageAdapter {
       id: 'host-' + Date.now().toString(36),
       name: capitalized,
       email: email?.trim() || 'host@balayinn.ph',
-      phone: phone.trim() || '+63 919 720 8831',
-      isPhoneVerified: true,
+      phone: phone.trim() || '',
+      isPhoneVerified: false,
       avatar: CHARACTER_AVATARS[1].svgDataUri,
       characterId: 'host-carlos',
       role: 'host',
@@ -625,7 +551,7 @@ class SupabaseStorageAdapter {
     return newUser;
   }
 
-  public updateUserProfile(updates: Partial<UserProfile>): UserProfile {
+  public updateUserProfile(updates: Partial<UserProfile>, skipRemoteUpsert = false): UserProfile {
     if (updates.name) {
       updates.name = formatCapitalizedName(updates.name);
     }
@@ -637,16 +563,18 @@ class SupabaseStorageAdapter {
         ...(updates.privacyPreferences || {}),
       },
     };
-    this.setCurrentUser(updated);
-    this.recordAudit({
-      actorId: updated.id,
-      actorName: updated.name,
-      actorRole: updated.role,
-      action: 'UPDATE_PROFILE',
-      targetId: updated.id,
-      targetType: 'user',
-      details: 'User updated profile information',
-    });
+    this.setCurrentUser(updated, skipRemoteUpsert);
+    if (!skipRemoteUpsert) {
+      this.recordAudit({
+        actorId: updated.id,
+        actorName: updated.name,
+        actorRole: updated.role,
+        action: 'UPDATE_PROFILE',
+        targetId: updated.id,
+        targetType: 'user',
+        details: 'User updated profile information',
+      });
+    }
     return updated;
   }
 
@@ -663,8 +591,11 @@ class SupabaseStorageAdapter {
     });
 
     if (current.id !== 'guest') {
-      supabase.from('user_profiles').delete().eq('id', current.id).then();
-      supabase.from('saved_listings').delete().eq('renter_id', current.id).then();
+      supabase
+        .from('user_profiles')
+        .delete()
+        .eq('user_id', current.id)
+        .then((res) => logSupabaseWriteError('user_profiles.delete', res));
     }
 
     this.guestSavedIds = [];
@@ -715,13 +646,12 @@ class SupabaseStorageAdapter {
         : [...this.currentUser.savedListingIds, listingId];
       this.currentUser = { ...this.currentUser, savedListingIds: updated };
       
-      // Sync with Supabase saved_listings table
-      if (exists) {
-        supabase.from('saved_listings').delete().eq('renter_id', this.currentUser.id).eq('listing_id', listingId).then();
-      } else {
-        supabase.from('saved_listings').insert({ renter_id: this.currentUser.id, listing_id: listingId }).then();
-      }
-      supabase.from('user_profiles').update({ saved_listing_ids: updated }).eq('id', this.currentUser.id).then();
+      // Sync saved listing IDs directly with user_profiles.saved_listing_ids jsonb
+      supabase
+        .from('user_profiles')
+        .update({ saved_listing_ids: updated, updated_at: new Date().toISOString() })
+        .eq('user_id', this.currentUser.id)
+        .then((res) => logSupabaseWriteError('user_profiles.saved_listing_ids', res));
 
       return { isSaved: !exists, allSavedIds: updated };
     }
@@ -789,16 +719,6 @@ class SupabaseStorageAdapter {
     const maxRent = validatedRooms.length > 0 ? Math.max(...validatedRooms.map(r => r.monthlyRent)) : 0;
 
     // Standard UUID format compatible with both UUID and TEXT PostgreSQL columns
-    const generateUuid = () => {
-      if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-        return crypto.randomUUID();
-      }
-      return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
-        const r = (Math.random() * 16) | 0;
-        const v = c === 'x' ? r : (r & 0x3) | 0x8;
-        return v.toString(16);
-      });
-    };
     const generatedId = generateUuid();
 
     const newListing: BoardingHouseListing = {
@@ -824,135 +744,62 @@ class SupabaseStorageAdapter {
     let supabaseErrorMsg: string | undefined;
 
     try {
-      const dbPayload = mapListingToSupabase(newListing);
-      let targetTable = 'boarding_house_listings';
+      // Upload any base64 data URLs to Supabase Storage bucket 'listing-photos' before saving to properties.image_urls
+      if (newListing.photos.length > 0) {
+        const finalPhotoUrls: string[] = [];
+        for (let i = 0; i < newListing.photos.length; i++) {
+          const uploadedUrl = await uploadDataUrlToStorage(newListing.photos[i], newListing.id, i);
+          finalPhotoUrls.push(uploadedUrl);
+        }
+        newListing.photos = finalPhotoUrls;
+        this.saveListingsLocally();
+      }
 
+      const dbPayload = mapListingToSupabase(newListing);
       let { data: insertedRow, error: listingError } = await supabase
-        .from(targetTable)
+        .from('properties')
         .insert(dbPayload)
         .select()
         .maybeSingle();
 
-      // Retry 1: If check constraint fails because 'unverified' isn't in table constraint yet, fall back to 'pending_verification'
       if (listingError && (listingError.message.includes('check constraint') || listingError.message.includes('status'))) {
-        console.warn('Status constraint notice on Supabase, retrying with pending_verification:', listingError.message);
-        dbPayload.status = 'pending_verification';
-        const retryRes = await supabase.from(targetTable).insert(dbPayload).select().maybeSingle();
+        dbPayload.status = 'UNDER_REVIEW';
+        const retryRes = await supabase.from('properties').insert(dbPayload).select().maybeSingle();
         listingError = retryRes.error;
         insertedRow = retryRes.data;
-      }
-
-      // Retry 2: If UUID syntax error on host_id or id (code 22P02)
-      if (listingError && (listingError.message.includes('uuid') || listingError.code === '22P02')) {
-        console.warn('UUID format notice on Supabase, retrying with sanitized UUID payload:', listingError.message);
-        const uuidPayload = { ...dbPayload };
-        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(uuidPayload.host_id)) {
-          uuidPayload.host_id = '00000000-0000-0000-0000-000000000001';
-        }
-        delete uuidPayload.id;
-        const retryUuid = await supabase.from(targetTable).insert(uuidPayload).select().maybeSingle();
-        if (!retryUuid.error) {
-          listingError = null;
-          insertedRow = retryUuid.data;
-        } else {
-          listingError = retryUuid.error;
-        }
-      }
-
-      // Retry 3: If table relation not found, try alternative table names
-      if (listingError && (listingError.message.includes('relation') || listingError.code === '42P01' || listingError.code === 'PGRST204' || listingError.code === 'PGRST205')) {
-        const alternativeTables = ['boarding_houses', 'properties', 'listings', 'boardinghouses'];
-        for (const altTable of alternativeTables) {
-          let altRes = await supabase.from(altTable).insert(dbPayload).select().maybeSingle();
-          if (!altRes.error && altRes.data) {
-            targetTable = altTable;
-            listingError = null;
-            insertedRow = altRes.data;
-            break;
-          }
-        }
-      }
-
-      // Retry 4: If column error (table has fewer columns than schema)
-      if (listingError && (listingError.message.includes('column') || listingError.code === '42703' || listingError.code === 'PGRST204')) {
-        console.warn('Column mismatch in table, attempting insertion with core fields:', listingError.message);
-        const corePayload: any = {
-          title: newListing.title,
-          short_description: newListing.shortDescription,
-          full_description: newListing.fullDescription,
-          status: dbPayload.status || 'unverified',
-          host_id: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(newListing.hostId) ? newListing.hostId : '00000000-0000-0000-0000-000000000001',
-          host_name: newListing.hostName,
-          host_phone: newListing.hostPhone,
-          barangay: newListing.barangay,
-          city: newListing.city,
-          province: newListing.province,
-          nearby_landmark: newListing.nearbyLandmark,
-          latitude: newListing.latitude,
-          longitude: newListing.longitude,
-          min_monthly_rent: newListing.minMonthlyRent,
-          max_monthly_rent: newListing.maxMonthlyRent,
-          total_capacity: newListing.totalCapacity,
-          total_available_beds: newListing.totalAvailableBeds,
-        };
-        const coreRes = await supabase.from(targetTable).insert(corePayload).select().maybeSingle();
-        if (!coreRes.error && coreRes.data) {
-          listingError = null;
-          insertedRow = coreRes.data;
-        } else {
-          listingError = coreRes.error;
-        }
       }
 
       if (listingError) {
         supabaseSuccess = false;
         supabaseErrorMsg = listingError.message;
-        console.error('Supabase boarding_house_listings insert error:', listingError);
+        console.error('Supabase properties insert error:', listingError);
       } else {
         supabaseSuccess = true;
-        if (insertedRow?.id && insertedRow.id !== newListing.id) {
-          newListing.id = String(insertedRow.id);
+        if (insertedRow?.property_id && insertedRow.property_id !== newListing.id) {
+          newListing.id = String(insertedRow.property_id);
           this.saveListingsLocally();
         }
-        console.info(`Successfully pushed listing "${newListing.title}" to Supabase (${targetTable})!`);
 
-        // Insert child relations
-        if (validatedRooms.length > 0) {
-          const roomsPayload = validatedRooms.map(r => mapRoomToSupabase(r, newListing.id));
-          await supabase.from('room_types').insert(roomsPayload).then();
-        }
-        if (newListing.photos.length > 0) {
-          // Upload any base64 data URLs to Supabase Storage bucket 'listing-photos'
-          const finalPhotoUrls: string[] = [];
-          for (let i = 0; i < newListing.photos.length; i++) {
-            const rawPhoto = newListing.photos[i];
-            const uploadedUrl = await uploadDataUrlToStorage(rawPhoto, newListing.id, i);
-            finalPhotoUrls.push(uploadedUrl);
+        if (
+          newListing.privateVerification &&
+          (newListing.privateVerification.idDocumentName || newListing.privateVerification.authorizationDocName)
+        ) {
+          const { error: docErr } = await supabase
+            .from('verification_documents')
+            .insert({
+              user_id: isValidUuid(host.id) ? host.id : null,
+              property_id: isValidUuid(newListing.id) ? newListing.id : null,
+              document_type: newListing.privateVerification.idDocumentType || 'government_id',
+              document_url:
+                newListing.privateVerification.idDocumentName ||
+                newListing.privateVerification.authorizationDocName ||
+                '',
+              status: 'pending',
+              admin_notes: newListing.privateVerification.notesToAdmin || null,
+            });
+          if (docErr) {
+            console.warn('[Supabase verification_documents.insert]', docErr.message);
           }
-          newListing.photos = finalPhotoUrls;
-          this.saveListingsLocally();
-
-          const photosPayload = finalPhotoUrls.map((p, idx) => ({
-            listing_id: newListing.id,
-            photo_url: p,
-            is_cover: idx === 0,
-          }));
-          await supabase.from('listing_photos').insert(photosPayload).then();
-        }
-        if (newListing.privateVerification) {
-          await supabase.from('private_verification_data').insert({
-            listing_id: newListing.id,
-            exact_address: newListing.privateVerification.exactAddress,
-            host_full_name: newListing.privateVerification.hostFullName,
-            host_phone: newListing.privateVerification.hostPhone,
-            id_document_name: newListing.privateVerification.idDocumentName,
-            id_document_type: newListing.privateVerification.idDocumentType,
-            authorization_doc_name: newListing.privateVerification.authorizationDocName,
-            is_owner: newListing.privateVerification.isOwner,
-            manager_authorization_proof: newListing.privateVerification.managerAuthorizationProof,
-            recent_property_photo_name: newListing.privateVerification.recentPropertyPhotoName,
-            notes_to_admin: newListing.privateVerification.notesToAdmin,
-          }).then();
         }
       }
     } catch (pushErr: any) {
@@ -985,14 +832,18 @@ class SupabaseStorageAdapter {
     this.listingsCache[index] = listing;
 
     try {
-      let { error } = await supabase.from('boarding_house_listings')
-        .update({ status: 'unverified', updated_at: listing.updatedAt })
-        .eq('id', listingId);
-
-      if (error && (error.message.includes('check constraint') || error.message.includes('status'))) {
-        await supabase.from('boarding_house_listings')
+      if (isValidUuid(listingId)) {
+        let { error } = await supabase
+          .from('properties')
           .update({ status: 'pending_verification', updated_at: listing.updatedAt })
-          .eq('id', listingId);
+          .eq('property_id', listingId);
+
+        if (error && (error.message.includes('check constraint') || error.message.includes('status'))) {
+          await supabase
+            .from('properties')
+            .update({ status: 'UNDER_REVIEW', updated_at: listing.updatedAt })
+            .eq('property_id', listingId);
+        }
       }
     } catch (e) {
       console.warn('submitForVerification supabase notice:', e);
@@ -1041,16 +892,20 @@ class SupabaseStorageAdapter {
 
     this.listingsCache[index] = listing;
 
-    // Push room update to Supabase
-    supabase.from('room_types')
-      .update({ available_beds: clampedAvailable, occupied_beds: updatedOccupied })
-      .eq('id', roomId)
-      .then();
-
-    supabase.from('boarding_house_listings')
-      .update({ total_available_beds: listing.totalAvailableBeds, last_availability_update: listing.lastAvailabilityUpdate })
-      .eq('id', listingId)
-      .then();
+    // Push room & bed count update to public.properties
+    if (isValidUuid(listingId)) {
+      supabase
+        .from('properties')
+        .update(mapListingToSupabase({
+          totalAvailableBeds: listing.totalAvailableBeds,
+          totalCapacity: listing.totalCapacity,
+          rooms: listing.rooms,
+          specifications: listing.specifications,
+          categorySpecs: listing.categorySpecs,
+        }))
+        .eq('property_id', listingId)
+        .then((res) => logSupabaseWriteError('properties.updateAvailableBeds', res));
+    }
 
     this.recordAudit({
       actorId: host.id,
@@ -1060,6 +915,115 @@ class SupabaseStorageAdapter {
       targetId: listing.id,
       targetType: 'listing',
       details: `Host updated room '${room.name}' availability to ${clampedAvailable} beds (Occupied: ${updatedOccupied}/${room.totalBeds}).`,
+    });
+
+    return listing;
+  }
+
+  // Mark an entire property as Already Filled (0 available beds) or Available Again (restores prior bed counts or opens 1 bed per room)
+  public async setPropertyAvailability(
+    listingId: string,
+    markAsFull: boolean,
+    host: UserProfile
+  ): Promise<BoardingHouseListing> {
+    const index = this.listingsCache.findIndex(item => item.id === listingId);
+    if (index === -1) throw new Error('Listing not found');
+
+    const listing = { ...this.listingsCache[index] };
+    const snapshotKey = `balayinn_prev_beds_${listingId}`;
+    const now = new Date().toISOString();
+
+    let updatedRooms: RoomType[];
+
+    if (markAsFull) {
+      // Save current bed counts so reopening restores the exact previous state
+      try {
+        const snapshot = listing.rooms.reduce<Record<string, { availableBeds: number; occupiedBeds: number }>>((acc, r) => {
+          acc[r.id] = { availableBeds: r.availableBeds, occupiedBeds: r.occupiedBeds };
+          return acc;
+        }, {});
+        localStorage.setItem(snapshotKey, JSON.stringify(snapshot));
+      } catch {
+        // Ignore storage quota issues
+      }
+
+      updatedRooms = listing.rooms.map((room) => ({
+        ...room,
+        availableBeds: 0,
+        occupiedBeds: Math.max(1, room.totalBeds),
+      }));
+    } else {
+      let savedSnapshot: Record<string, { availableBeds: number; occupiedBeds: number }> | null = null;
+      try {
+        const raw = localStorage.getItem(snapshotKey);
+        if (raw) savedSnapshot = JSON.parse(raw);
+      } catch {
+        savedSnapshot = null;
+      }
+
+      updatedRooms = listing.rooms.map((room) => {
+        const total = Math.max(1, room.totalBeds);
+        const prev = savedSnapshot?.[room.id];
+        if (prev && prev.availableBeds > 0) {
+          const restoredAvail = Math.min(total, prev.availableBeds);
+          return {
+            ...room,
+            availableBeds: restoredAvail,
+            occupiedBeds: Math.max(0, total - restoredAvail),
+          };
+        }
+        return {
+          ...room,
+          availableBeds: 1,
+          occupiedBeds: Math.max(0, total - 1),
+        };
+      });
+
+      try {
+        localStorage.removeItem(snapshotKey);
+      } catch {
+        // Ignore
+      }
+    }
+
+    const totalCapacity = updatedRooms.reduce((acc, r) => acc + Math.max(1, r.totalBeds), 0);
+    const totalAvailableBeds = updatedRooms.reduce((acc, r) => acc + r.availableBeds, 0);
+
+    listing.rooms = updatedRooms;
+    listing.totalCapacity = totalCapacity;
+    listing.totalAvailableBeds = totalAvailableBeds;
+    listing.lastAvailabilityUpdate = now;
+    listing.updatedAt = now;
+
+    this.listingsCache[index] = listing;
+    this.saveListingsLocally();
+
+    if (isValidUuid(listingId)) {
+      const res = await supabase
+        .from('properties')
+        .update(
+          mapListingToSupabase({
+            totalAvailableBeds: listing.totalAvailableBeds,
+            totalCapacity: listing.totalCapacity,
+            rooms: listing.rooms,
+            specifications: listing.specifications,
+            categorySpecs: listing.categorySpecs,
+          })
+        )
+        .eq('property_id', listingId);
+      logSupabaseWriteError('properties.setPropertyAvailability', res);
+    }
+
+    this.recordAudit({
+      actorId: host.id,
+      actorName: host.name,
+      actorRole: host.role,
+      action: markAsFull ? 'MARK_PROPERTY_FULL' : 'REOPEN_PROPERTY_AVAILABILITY',
+      targetId: listing.id,
+      targetType: 'listing',
+      details: markAsFull
+        ? `Host marked '${listing.title}' as Already Filled (0 available beds).`
+        : `Host reopened '${listing.title}' as Available (${totalAvailableBeds} available beds).`,
     });
 
     return listing;
@@ -1189,7 +1153,8 @@ class SupabaseStorageAdapter {
     const index = this.listingsCache.findIndex(item => item.id === listingId);
     if (index === -1) throw new Error('Listing not found');
 
-    const listing = this.listingsCache[index];
+    const previousListing = { ...this.listingsCache[index], verifications: { ...this.listingsCache[index].verifications } };
+    const listing = { ...this.listingsCache[index] };
     listing.verifications = {
       ...checks,
       lastVerifiedAt: new Date().toISOString(),
@@ -1210,34 +1175,73 @@ class SupabaseStorageAdapter {
 
     listing.status = newStatus;
     listing.updatedAt = new Date().toISOString();
+
+    if (isValidUuid(listingId)) {
+      const updatePayload: Record<string, any> = {
+        status: newStatus,
+        identity_submitted: Boolean(checks.hostIdentity),
+        is_poster_authorized: Boolean(checks.authorizationToList),
+        property_visited: Boolean(checks.propertyLocation),
+        property_docs_reviewed: Boolean(checks.listingDetails),
+        verification_level: [
+          checks.hostIdentity,
+          checks.authorizationToList,
+          checks.propertyLocation,
+          checks.listingDetails,
+        ].filter(Boolean).length,
+        admin_review_note: listing.adminChangeRequestNote || null,
+        reviewed_at: listing.updatedAt,
+        updated_at: listing.updatedAt,
+      };
+      if (isValidUuid(admin.id)) {
+        updatePayload.reviewed_by = admin.id;
+      }
+      if (decision === 'suspend') {
+        updatePayload.suspension_reason = decisionNote || null;
+      } else if (decision === 'approve') {
+        updatePayload.suspension_reason = null;
+      }
+      const { error } = await supabase
+        .from('properties')
+        .update(updatePayload)
+        .eq('property_id', listingId);
+
+      if (error) {
+        this.listingsCache[index] = previousListing;
+        throw new Error(`Could not save verification decision: ${error.message}`);
+      }
+    }
+
     this.listingsCache[index] = listing;
     this.saveListingsLocally();
 
-    try {
-      const updatePayload: any = {
-        status: newStatus,
-        verifications: listing.verifications,
-        admin_change_request_note: listing.adminChangeRequestNote || null,
-        updated_at: listing.updatedAt,
-      };
+    // Notify host in the app about the admin decision
+    if (isValidUuid(listing.hostId)) {
+      const notifTitle =
+        decision === 'approve'
+          ? 'Your Property Is Now Live'
+          : decision === 'needs_changes'
+          ? 'Changes Requested for Your Listing'
+          : 'Listing Suspended';
+      const notifMessage =
+        decision === 'approve'
+          ? `"${listing.title}" passed verification and is now live for renters.`
+          : decision === 'needs_changes'
+          ? `Admin requested updates for "${listing.title}".${decisionNote ? ` Note: ${decisionNote}` : ''}`
+          : `"${listing.title}" has been suspended.${decisionNote ? ` Reason: ${decisionNote}` : ''}`;
 
-      let { error } = await supabase.from('boarding_house_listings')
-        .update(updatePayload)
-        .eq('id', listingId);
-
-      if (error && (error.message.includes('relation') || error.code === '42P01')) {
-        const propRes = await supabase.from('properties').update(updatePayload).eq('id', listingId);
-        if (propRes.error) {
-          await supabase.from('listings').update(updatePayload).eq('id', listingId);
-        }
-      } else if (!error) {
-        console.info(`Supabase listing ${listingId} status successfully updated to ${newStatus}`);
-      }
-    } catch (e) {
-      console.warn('adminDecideVerification exception:', e);
+      createNotification({
+        userId: listing.hostId,
+        propertyId: listing.id,
+        senderId: isValidUuid(admin.id) ? admin.id : undefined,
+        recipientRole: 'host',
+        title: notifTitle,
+        message: notifMessage,
+        category: 'VERIFICATION',
+      }).catch((err) => console.warn('[Admin decision notification]', err));
     }
 
-    this.recordAudit({
+    await this.recordAudit({
       actorId: admin.id,
       actorName: admin.name,
       actorRole: 'admin',
@@ -1251,29 +1255,58 @@ class SupabaseStorageAdapter {
   }
 
   // Admin toggle suspension
-  public async adminToggleSuspension(listingId: string, suspend: boolean, reason: string, admin: UserProfile): Promise<BoardingHouseListing> {
+  public async adminToggleSuspension(
+    listingId: string,
+    suspend: boolean,
+    reason: string,
+    admin: UserProfile
+  ): Promise<BoardingHouseListing> {
     const index = this.listingsCache.findIndex(item => item.id === listingId);
     if (index === -1) throw new Error('Listing not found');
 
-    const listing = this.listingsCache[index];
+    const previousListing = { ...this.listingsCache[index] };
+    const listing = { ...this.listingsCache[index] };
     listing.status = suspend ? 'suspended' : 'approved';
     listing.adminChangeRequestNote = suspend ? reason : undefined;
     listing.updatedAt = new Date().toISOString();
-    this.listingsCache[index] = listing;
 
-    try {
-      await supabase.from('boarding_house_listings')
+    if (isValidUuid(listingId)) {
+      const { error } = await supabase
+        .from('properties')
         .update({
           status: listing.status,
-          admin_change_request_note: listing.adminChangeRequestNote,
+          admin_review_note: listing.adminChangeRequestNote || null,
+          suspension_reason: suspend ? reason : null,
+          reviewed_by: isValidUuid(admin.id) ? admin.id : null,
+          reviewed_at: listing.updatedAt,
           updated_at: listing.updatedAt,
         })
-        .eq('id', listingId);
-    } catch (e) {
-      console.warn('adminToggleSuspension supabase notice:', e);
+        .eq('property_id', listingId);
+
+      if (error) {
+        this.listingsCache[index] = previousListing;
+        throw new Error(`Could not update listing status: ${error.message}`);
+      }
     }
 
-    this.recordAudit({
+    this.listingsCache[index] = listing;
+    this.saveListingsLocally();
+
+    if (isValidUuid(listing.hostId)) {
+      createNotification({
+        userId: listing.hostId,
+        propertyId: listing.id,
+        senderId: isValidUuid(admin.id) ? admin.id : undefined,
+        recipientRole: 'host',
+        title: suspend ? 'Listing Suspended' : 'Listing Reactivated',
+        message: suspend
+          ? `"${listing.title}" was suspended.${reason ? ` Reason: ${reason}` : ''}`
+          : `"${listing.title}" is live again for renters.`,
+        category: 'VERIFICATION',
+      }).catch((err) => console.warn('[Suspension notification]', err));
+    }
+
+    await this.recordAudit({
       actorId: admin.id,
       actorName: admin.name,
       actorRole: 'admin',
@@ -1288,16 +1321,43 @@ class SupabaseStorageAdapter {
 
   // Inquiries
   public submitInquiry(data: Omit<Inquiry, 'id' | 'createdAt' | 'status'>): Inquiry {
+    const localId = generateUuid();
     const newInq: Inquiry = {
       ...data,
-      id: 'inq-' + Date.now().toString(36),
+      id: localId,
       status: data.type === 'schedule_viewing' ? 'viewing_scheduled' : 'pending',
       createdAt: new Date().toISOString(),
     };
     this.inquiriesCache.unshift(newInq);
     this.saveInquiriesLocally();
 
-    supabase.from('inquiries').insert(mapInquiryToSupabase(newInq)).then();
+    if (isValidUuid(newInq.listingId)) {
+      supabase
+        .from('viewing_requests')
+        .insert(mapInquiryToSupabase(newInq))
+        .select('id')
+        .maybeSingle()
+        .then((res) => {
+          logSupabaseWriteError('viewing_requests.insert', res);
+          if (res?.data?.id && res.data.id !== localId) {
+            const idx = this.inquiriesCache.findIndex((i) => i.id === localId);
+            if (idx !== -1) {
+              this.inquiriesCache[idx] = { ...this.inquiriesCache[idx], id: String(res.data.id) };
+              this.saveInquiriesLocally();
+            }
+          }
+        });
+
+      createNotification({
+        userId: isValidUuid(newInq.hostId) ? newInq.hostId : undefined,
+        propertyId: newInq.listingId,
+        senderId: newInq.renterId,
+        recipientRole: 'host',
+        title: newInq.type === 'schedule_viewing' ? 'New Viewing Request' : 'New Property Inquiry',
+        message: `${newInq.renterName} sent a request for "${newInq.listingTitle}".`,
+        category: newInq.type === 'schedule_viewing' ? 'VIEWING_REQUEST' : 'MESSAGE',
+      }).catch((err) => console.warn('[Notification insert]', err));
+    }
     return newInq;
   }
 
@@ -1306,30 +1366,35 @@ class SupabaseStorageAdapter {
     if (role === 'host') {
       const hostListingIds = new Set(
         this.listingsCache
-          .filter(l => l.hostId === userId || l.hostId === this.currentUser.id || l.hostName === this.currentUser.name)
-          .map(l => l.id)
+          .filter(
+            (l) =>
+              l.hostId === userId ||
+              l.ownerId === userId ||
+              l.posterId === userId ||
+              l.hostId === this.currentUser.id ||
+              l.ownerId === this.currentUser.id
+          )
+          .map((l) => l.id)
       );
 
-      const filtered = this.inquiriesCache.filter(inq => 
-        inq.hostId === userId || 
-        inq.hostId === this.currentUser.id || 
-        (inq.listingId && hostListingIds.has(inq.listingId))
+      return this.inquiriesCache.filter(
+        (inq) =>
+          inq.hostId === userId ||
+          inq.hostId === this.currentUser.id ||
+          (inq.listingId && hostListingIds.has(inq.listingId))
       );
-
-      return filtered.length > 0 ? filtered : this.inquiriesCache;
     }
 
-    // For renter: return inquiries by user ID or email, plus default demo inquiries for instant testing
-    const renterInquiries = this.inquiriesCache.filter(inq => 
-      inq.renterId === userId || 
-      (this.currentUser.email && inq.renterEmail?.toLowerCase() === this.currentUser.email.toLowerCase()) ||
-      (userId.startsWith('renter-') && inq.renterId.startsWith('renter-'))
+    // For renter: strictly return only inquiries belonging to this user
+    return this.inquiriesCache.filter(
+      (inq) =>
+        inq.renterId === userId ||
+        Boolean(
+          this.currentUser.email &&
+            inq.renterEmail &&
+            inq.renterEmail.toLowerCase() === this.currentUser.email.toLowerCase()
+        )
     );
-
-    if (renterInquiries.length > 0) return renterInquiries;
-
-    // If renter has no custom inquiries yet, return relevant seed inquiries so user can test right away
-    return this.inquiriesCache.filter(inq => inq.renterId.startsWith('renter-') || inq.type === 'schedule_viewing');
   }
 
   public confirmStay(
@@ -1371,13 +1436,35 @@ class SupabaseStorageAdapter {
 
         affectedListing = listing;
         this.saveListingsLocally();
-        supabase.from('listings').update(mapListingToSupabase(listing)).eq('id', listing.id).then();
-        supabase.from('rooms').update(mapRoomToSupabase(targetRoom, listing.id)).eq('id', targetRoom.id).then();
+        if (isValidUuid(listing.id)) {
+          supabase
+            .from('properties')
+            .update(mapListingToSupabase(listing))
+            .eq('property_id', listing.id)
+            .then((res) => logSupabaseWriteError('properties.confirmStay', res));
+        }
       }
     }
 
     this.saveInquiriesLocally();
-    supabase.from('inquiries').update(mapInquiryToSupabase(inq)).eq('id', inq.id).then();
+    if (isValidUuid(inq.id)) {
+      supabase
+        .from('viewing_requests')
+        .update(mapInquiryToSupabase(inq))
+        .eq('id', inq.id)
+        .then((res) => logSupabaseWriteError('viewing_requests.confirmStay', res));
+
+      createNotification({
+        userId: isValidUuid(inq.renterId) ? inq.renterId : undefined,
+        propertyId: isValidUuid(inq.listingId) ? inq.listingId : undefined,
+        viewingRequestId: inq.id,
+        senderId: host.id,
+        recipientRole: 'renter',
+        title: 'Stay Confirmed',
+        message: inq.renterNotificationMessage || 'Your viewing/stay has been confirmed by the host.',
+        category: 'VIEWING_RESPONSE',
+      }).catch(() => {});
+    }
 
     this.recordAudit({
       actorId: host.id,
@@ -1424,8 +1511,13 @@ class SupabaseStorageAdapter {
 
           affectedListing = listing;
           this.saveListingsLocally();
-          supabase.from('listings').update(mapListingToSupabase(listing)).eq('id', listing.id).then();
-          supabase.from('rooms').update(mapRoomToSupabase(targetRoom, listing.id)).eq('id', targetRoom.id).then();
+          if (isValidUuid(listing.id)) {
+            supabase
+              .from('properties')
+              .update(mapListingToSupabase(listing))
+              .eq('property_id', listing.id)
+              .then((res) => logSupabaseWriteError('properties.restoreBed', res));
+          }
         }
       }
       inq.bedDeducted = false;
@@ -1433,6 +1525,8 @@ class SupabaseStorageAdapter {
 
     if (action === 'cancel_stay') {
       inq.status = 'cancelled_by_renter';
+      inq.cancelledBy = renter.id;
+      inq.cancellationReason = reasonNote?.trim() || undefined;
     } else if (action === 'decline') {
       inq.status = 'declined';
     } else {
@@ -1447,7 +1541,24 @@ class SupabaseStorageAdapter {
     inq.updatedAt = new Date().toISOString();
 
     this.saveInquiriesLocally();
-    supabase.from('inquiries').update(mapInquiryToSupabase(inq)).eq('id', inq.id).then();
+    if (isValidUuid(inq.id)) {
+      supabase
+        .from('viewing_requests')
+        .update(mapInquiryToSupabase(inq))
+        .eq('id', inq.id)
+        .then((res) => logSupabaseWriteError('viewing_requests.renterUpdate', res));
+
+      createNotification({
+        userId: isValidUuid(inq.hostId) ? inq.hostId : undefined,
+        propertyId: isValidUuid(inq.listingId) ? inq.listingId : undefined,
+        viewingRequestId: inq.id,
+        senderId: renter.id,
+        recipientRole: 'host',
+        title: action === 'cancel_stay' ? 'Viewing Cancelled' : 'Viewing Updated',
+        message: inq.hostNotificationMessage || 'A renter updated their viewing request.',
+        category: action === 'cancel_stay' ? 'VIEWING_CANCELLED' : 'VIEWING_RESPONSE',
+      }).catch(() => {});
+    }
 
     this.recordAudit({
       actorId: renter.id,
@@ -1475,20 +1586,42 @@ class SupabaseStorageAdapter {
     return inq;
   }
 
-  public replyToInquiry(inquiryId: string, replyText: string, host: UserProfile): Inquiry {
-    const index = this.inquiriesCache.findIndex(i => i.id === inquiryId);
+  public async replyToInquiry(inquiryId: string, replyText: string, host: UserProfile): Promise<Inquiry> {
+    const cleanReply = replyText.trim();
+    if (!cleanReply) throw new Error('Reply message cannot be empty.');
+
+    const index = this.inquiriesCache.findIndex((i) => i.id === inquiryId);
     if (index === -1) throw new Error('Inquiry not found');
 
-    this.inquiriesCache[index].hostReply = replyText;
-    this.inquiriesCache[index].status = 'replied';
+    const targetInq = this.inquiriesCache[index];
+    const now = new Date().toISOString();
+
+    // Save the reply as a real message in public.messages without overwriting viewing_requests.notes
+    if (isValidUuid(targetInq.listingId)) {
+      await sendMessage({
+        senderId: host.id,
+        receiverId: targetInq.renterId,
+        propertyId: targetInq.listingId,
+        content: cleanReply,
+      });
+    }
+
+    targetInq.hostReply = cleanReply;
+    targetInq.status = 'replied';
+    targetInq.updatedAt = now;
     this.saveInquiriesLocally();
 
-    supabase.from('inquiries')
-      .update({ host_reply: replyText, status: 'replied' })
-      .eq('id', inquiryId)
-      .then();
+    if (isValidUuid(inquiryId)) {
+      const { error } = await supabase
+        .from('viewing_requests')
+        .update({ status: 'accepted', updated_at: now })
+        .eq('id', inquiryId);
+      if (error) {
+        console.warn('[Supabase viewing_requests.reply]', error.message);
+      }
+    }
 
-    return this.inquiriesCache[index];
+    return targetInq;
   }
 
   public addDemoInquiry(type: 'schedule_viewing' | 'inquiry' = 'schedule_viewing'): Inquiry {
@@ -1521,16 +1654,31 @@ class SupabaseStorageAdapter {
 
   // Reports
   public submitReport(data: Omit<ListingReport, 'id' | 'createdAt' | 'status'>): ListingReport {
+    const localId = generateUuid();
     const newReport: ListingReport = {
       ...data,
-      id: 'rep-' + Date.now().toString(36),
+      id: localId,
       status: 'pending_review',
       createdAt: new Date().toISOString(),
     };
     this.reportsCache.unshift(newReport);
     this.saveReportsLocally();
 
-    supabase.from('listing_reports').insert(mapReportToSupabase(newReport)).then();
+    supabase
+      .from('reports')
+      .insert(mapReportToSupabase(newReport))
+      .select('id')
+      .maybeSingle()
+      .then((res) => {
+        logSupabaseWriteError('reports.insert', res);
+        if (res?.data?.id && res.data.id !== localId) {
+          const idx = this.reportsCache.findIndex((r) => r.id === localId);
+          if (idx !== -1) {
+            this.reportsCache[idx] = { ...this.reportsCache[idx], id: String(res.data.id) };
+            this.saveReportsLocally();
+          }
+        }
+      });
 
     this.recordAudit({
       actorId: data.reporterId,
@@ -1550,34 +1698,55 @@ class SupabaseStorageAdapter {
     return this.reportsCache;
   }
 
-  public resolveReport(
-    reportId: string, 
-    action: 'suspend_listing' | 'dismiss', 
-    note: string, 
+  public async resolveReport(
+    reportId: string,
+    action: 'suspend_listing' | 'dismiss',
+    note: string,
     admin: UserProfile
-  ): void {
+  ): Promise<void> {
     const index = this.reportsCache.findIndex(r => r.id === reportId);
-    if (index === -1) return;
+    if (index === -1) throw new Error('Report not found');
 
-    this.reportsCache[index].status = action === 'suspend_listing' ? 'action_taken' : 'dismissed';
-    this.reportsCache[index].adminDecisionNote = note;
-    this.reportsCache[index].resolvedAt = new Date().toISOString();
-    this.saveReportsLocally();
+    const prevReport = { ...this.reportsCache[index] };
+    const nextStatus = action === 'suspend_listing' ? 'action_taken' : 'dismissed';
+    const resolvedAt = new Date().toISOString();
 
-    supabase.from('listing_reports')
-      .update({
-        status: this.reportsCache[index].status,
-        admin_decision_note: note,
-        resolved_at: this.reportsCache[index].resolvedAt,
-      })
-      .eq('id', reportId)
-      .then();
+    if (isValidUuid(reportId)) {
+      const { error } = await supabase
+        .from('reports')
+        .update({
+          status: mapReportStatusToDb(nextStatus),
+          admin_decision_note: note,
+          reviewed_by: isValidUuid(admin.id) ? admin.id : null,
+          reviewed_at: resolvedAt,
+          updated_at: resolvedAt,
+        })
+        .eq('id', reportId);
 
-    if (action === 'suspend_listing') {
-      this.adminToggleSuspension(this.reportsCache[index].listingId, true, `Suspended following report: ${note}`, admin);
+      if (error) {
+        this.reportsCache[index] = prevReport;
+        throw new Error(`Could not resolve report: ${error.message}`);
+      }
     }
 
-    this.recordAudit({
+    this.reportsCache[index].status = nextStatus;
+    this.reportsCache[index].adminDecisionNote = note;
+    this.reportsCache[index].resolvedAt = resolvedAt;
+    this.saveReportsLocally();
+
+    if (action === 'suspend_listing' && prevReport.listingId) {
+      const existsInCache = this.listingsCache.some((l) => l.id === prevReport.listingId);
+      if (existsInCache) {
+        await this.adminToggleSuspension(
+          prevReport.listingId,
+          true,
+          `Suspended following report: ${note}`,
+          admin
+        );
+      }
+    }
+
+    await this.recordAudit({
       actorId: admin.id,
       actorName: admin.name,
       actorRole: 'admin',
@@ -1594,14 +1763,21 @@ class SupabaseStorageAdapter {
     return this.auditLogsCache;
   }
 
-  public recordAudit(log: Omit<AuditLog, 'id' | 'timestamp'>): void {
+  public async recordAudit(log: Omit<AuditLog, 'id' | 'timestamp'>): Promise<void> {
     const newEntry: AuditLog = {
       ...log,
-      id: 'audit-' + Date.now().toString(36),
+      id: generateUuid(),
       timestamp: new Date().toISOString(),
     };
     this.auditLogsCache.unshift(newEntry);
-    supabase.from('audit_logs').insert(mapAuditLogToSupabase(newEntry)).then();
+    try {
+      const res = await supabase
+        .from('audit_logs')
+        .insert(mapAuditLogToSupabase(newEntry));
+      logSupabaseWriteError('audit_logs.insert', res);
+    } catch (err) {
+      console.warn('audit_logs.insert exception:', err);
+    }
   }
 
   public resetToDefaultSeeds(): void {

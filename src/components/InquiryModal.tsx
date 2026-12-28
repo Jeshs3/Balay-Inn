@@ -21,7 +21,7 @@ export const InquiryModal: React.FC<Props> = ({
   const [type, setType] = useState<'inquiry' | 'schedule_viewing' | 'apply'>(defaultType);
   const [name, setName] = useState(currentUser.name || '');
   const [email, setEmail] = useState(currentUser.email || '');
-  const [phone, setPhone] = useState(currentUser.phone || '+63 917 ');
+  const [phone, setPhone] = useState(currentUser.phone || '');
   const [preferredDate, setPreferredDate] = useState('');
   const [preferredTime, setPreferredTime] = useState('2:00 PM');
   const [moveInDate, setMoveInDate] = useState('');
@@ -46,8 +46,8 @@ export const InquiryModal: React.FC<Props> = ({
         listingAddress: `${listing.barangay}, ${listing.city}`,
         renterId: currentUser.id,
         renterName: name.trim() || 'Verified Renter',
-        renterEmail: email.trim() || 'renter@demo.ph',
-        renterPhone: phone.trim() || 'Unlisted',
+        renterEmail: email.trim(),
+        renterPhone: phone.trim(),
         hostId: listing.hostId,
         type,
         targetMoveInDate: moveInDate || undefined,
@@ -68,8 +68,8 @@ export const InquiryModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-      <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-[#CFDEEA] animate-in fade-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-[#CFDEEA] animate-in fade-in zoom-in-95 duration-200 max-h-[90dvh] overflow-y-auto my-auto">
         <div className="flex items-center justify-between mb-4">
           <div>
             <span className="text-[11px] font-bold text-[#4682B4] uppercase tracking-wider">
@@ -102,7 +102,7 @@ export const InquiryModal: React.FC<Props> = ({
             <div className="p-3 bg-[#FEF3C7] rounded-2xl border border-[#FCD34D] flex items-start gap-2 text-xs text-[#92400E]">
               <ShieldAlert className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
               <div className="leading-tight">
-                <strong>Safety Rule:</strong> Never wire money or GCash reservation fees before visiting the boarding house in person. BH Finder does not process payments.
+                <strong>Safety Rule:</strong> Never wire money or GCash reservation fees before visiting the boarding house in person. Balay-Inn does not process payments.
               </div>
             </div>
 

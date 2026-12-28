@@ -1,6 +1,6 @@
 import { supabase } from '../lib/supabaseClient';
 import { UserProfile, UserRole } from '../types';
-import { mapProfileFromSupabase, mapProfileToSupabase } from './mappers';
+import { mapProfileFromSupabase, mapProfileToSupabase, isValidUuid } from './mappers';
 import { CHARACTER_AVATARS } from '../utils/characterAvatars';
 
 export const GUEST_USER: UserProfile = {
@@ -17,37 +17,54 @@ export const GUEST_USER: UserProfile = {
   },
 };
 
+/**
+ * Checks whether the given Auth user ID exists in public.admin_users.
+ */
+export async function isUserInAdminUsers(userId?: string | null): Promise<boolean> {
+  if (!isValidUuid(userId)) return false;
+  try {
+    const { data, error } = await supabase
+      .from('admin_users')
+      .select('user_id')
+      .eq('user_id', userId)
+      .maybeSingle();
+    return !error && Boolean(data?.user_id);
+  } catch {
+    return false;
+  }
+}
+
 export async function getCurrentUserProfile(): Promise<UserProfile> {
   try {
     const { data: { session }, error: sessionError } = await supabase.auth.getSession();
-    
+
     if (sessionError || !session?.user) {
-      // Check if temporary guest session or demo session is saved in local memory
       return GUEST_USER;
     }
 
     const authUser = session.user;
-    
-    // Fetch profile from user_profiles table
+
     const { data, error } = await supabase
       .from('user_profiles')
       .select('*')
-      .eq('id', authUser.id)
+      .eq('user_id', authUser.id)
       .maybeSingle();
+
+    const inAdminTable = await isUserInAdminUsers(authUser.id);
 
     if (error) {
       console.warn('Could not fetch user profile from Supabase:', error.message);
-      // Fallback profile based on auth user
+      const role: UserRole = inAdminTable ? 'admin' : ((authUser.user_metadata?.role || 'renter') as UserRole);
       return {
         id: authUser.id,
-        name: authUser.user_metadata?.full_name || authUser.email?.split('@')[0] || 'Member',
+        name: authUser.user_metadata?.full_name || authUser.user_metadata?.name || authUser.email?.split('@')[0] || 'Member',
         email: authUser.email || '',
         phone: authUser.phone || authUser.user_metadata?.phone || '',
-        isPhoneVerified: Boolean(authUser.user_metadata?.is_phone_verified),
+        isPhoneVerified: Boolean(authUser.phone && authUser.phone_confirmed_at),
+        isEmailVerified: false,
         avatar: authUser.user_metadata?.avatar || CHARACTER_AVATARS[0].svgDataUri,
-        characterId: authUser.user_metadata?.character_id || 'student-maria',
-        role: (authUser.user_metadata?.role || 'renter') as UserRole,
-        isHost: authUser.user_metadata?.role === 'host',
+        role,
+        isHost: role === 'host',
         savedListingIds: [],
         createdAt: authUser.created_at || new Date().toISOString(),
         privacyPreferences: {
@@ -58,17 +75,17 @@ export async function getCurrentUserProfile(): Promise<UserProfile> {
     }
 
     if (!data) {
-      // Auto-create initial profile for the authenticated user
+      const role: UserRole = inAdminTable ? 'admin' : ((authUser.user_metadata?.role || 'renter') as UserRole);
       const initialProfile: UserProfile = {
         id: authUser.id,
-        name: authUser.user_metadata?.full_name || authUser.email?.split('@')[0] || 'Verified Renter',
+        name: authUser.user_metadata?.full_name || authUser.user_metadata?.name || authUser.email?.split('@')[0] || 'Verified Renter',
         email: authUser.email || '',
-        phone: authUser.phone || authUser.user_metadata?.phone || '+63 917 000 0000',
-        isPhoneVerified: Boolean(authUser.user_metadata?.is_phone_verified),
+        phone: authUser.phone || authUser.user_metadata?.phone || '',
+        isPhoneVerified: Boolean(authUser.phone && authUser.phone_confirmed_at),
+        isEmailVerified: false,
         avatar: authUser.user_metadata?.avatar || CHARACTER_AVATARS[0].svgDataUri,
-        characterId: authUser.user_metadata?.character_id || 'student-maria',
-        role: (authUser.user_metadata?.role || 'renter') as UserRole,
-        isHost: authUser.user_metadata?.role === 'host',
+        role,
+        isHost: role === 'host',
         savedListingIds: [],
         createdAt: new Date().toISOString(),
         privacyPreferences: {
@@ -77,22 +94,16 @@ export async function getCurrentUserProfile(): Promise<UserProfile> {
         },
       };
 
-      await supabase.from('user_profiles').insert(mapProfileToSupabase(initialProfile));
+      await supabase.from('user_profiles').upsert(mapProfileToSupabase(initialProfile), { onConflict: 'user_id' });
       return initialProfile;
     }
 
     const profile = mapProfileFromSupabase(data);
-
-    // Fetch saved listings from saved_listings table
-    const { data: savedData } = await supabase
-      .from('saved_listings')
-      .select('listing_id')
-      .eq('renter_id', authUser.id);
-
-    if (savedData && Array.isArray(savedData)) {
-      profile.savedListingIds = savedData.map(s => s.listing_id);
+    profile.isPhoneVerified = Boolean((authUser.phone && authUser.phone_confirmed_at) || profile.isPhoneVerified);
+    if (inAdminTable) {
+      profile.role = 'admin';
+      profile.isHost = false;
     }
-
     return profile;
   } catch (err) {
     console.error('getCurrentUserProfile exception:', err);
@@ -101,10 +112,11 @@ export async function getCurrentUserProfile(): Promise<UserProfile> {
 }
 
 export async function getProfileById(userId: string): Promise<UserProfile | null> {
+  if (!userId) return null;
   const { data, error } = await supabase
     .from('user_profiles')
     .select('*')
-    .eq('id', userId)
+    .eq('user_id', userId)
     .maybeSingle();
 
   if (error || !data) return null;
@@ -118,10 +130,12 @@ export async function updateCurrentUserProfile(updates: Partial<UserProfile>): P
   }
 
   const payload = mapProfileToSupabase({ ...updates, id: current.id });
+  delete payload.user_id;
+
   const { data, error } = await supabase
     .from('user_profiles')
     .update(payload)
-    .eq('id', current.id)
+    .eq('user_id', current.id)
     .select()
     .single();
 
@@ -134,25 +148,20 @@ export async function updateCurrentUserProfile(updates: Partial<UserProfile>): P
 }
 
 export async function deleteProfile(userId: string): Promise<void> {
-  // Delete user profile record
-  await supabase.from('saved_listings').delete().eq('renter_id', userId);
-  await supabase.from('user_profiles').delete().eq('id', userId);
+  if (!userId || userId === 'guest') return;
+  await supabase.from('user_profiles').delete().eq('user_id', userId);
   await supabase.auth.signOut();
 }
 
 export async function saveListing(renterId: string, listingId: string): Promise<string[]> {
   try {
-    // Insert into saved_listings
+    const existing = await getSavedListingIds(renterId);
+    const updated = Array.from(new Set([...existing, listingId]));
     await supabase
-      .from('saved_listings')
-      .insert({ renter_id: renterId, listing_id: listingId });
-
-    const { data } = await supabase
-      .from('saved_listings')
-      .select('listing_id')
-      .eq('renter_id', renterId);
-
-    return (data || []).map(d => d.listing_id);
+      .from('user_profiles')
+      .update({ saved_listing_ids: updated, updated_at: new Date().toISOString() })
+      .eq('user_id', renterId);
+    return updated;
   } catch (e) {
     console.error('saveListing error:', e);
     return [];
@@ -161,18 +170,13 @@ export async function saveListing(renterId: string, listingId: string): Promise<
 
 export async function unsaveListing(renterId: string, listingId: string): Promise<string[]> {
   try {
+    const existing = await getSavedListingIds(renterId);
+    const updated = existing.filter((id) => id !== listingId);
     await supabase
-      .from('saved_listings')
-      .delete()
-      .eq('renter_id', renterId)
-      .eq('listing_id', listingId);
-
-    const { data } = await supabase
-      .from('saved_listings')
-      .select('listing_id')
-      .eq('renter_id', renterId);
-
-    return (data || []).map(d => d.listing_id);
+      .from('user_profiles')
+      .update({ saved_listing_ids: updated, updated_at: new Date().toISOString() })
+      .eq('user_id', renterId);
+    return updated;
   } catch (e) {
     console.error('unsaveListing error:', e);
     return [];
@@ -182,10 +186,23 @@ export async function unsaveListing(renterId: string, listingId: string): Promis
 export async function getSavedListingIds(renterId: string): Promise<string[]> {
   if (!renterId || renterId === 'guest') return [];
   const { data, error } = await supabase
-    .from('saved_listings')
-    .select('listing_id')
-    .eq('renter_id', renterId);
+    .from('user_profiles')
+    .select('saved_listing_ids')
+    .eq('user_id', renterId)
+    .maybeSingle();
 
-  if (error || !data) return [];
-  return data.map(d => d.listing_id);
+  if (error || !data || !Array.isArray(data.saved_listing_ids)) return [];
+  return Array.from(
+    new Set(
+      data.saved_listing_ids
+        .map((item: any) =>
+          typeof item === 'string'
+            ? item.trim()
+            : item && typeof item === 'object'
+            ? String(item.property_id || item.id || '').trim()
+            : ''
+        )
+        .filter(Boolean)
+    )
+  );
 }

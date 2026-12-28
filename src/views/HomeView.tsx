@@ -1,11 +1,19 @@
 import React, { useState, useMemo } from 'react';
-import { 
-  Search, MapPin, Building2, AlertCircle, Loader2, Flag, X
+import {
+  Search,
+  MapPin,
+  AlertCircle,
+  Loader2,
+  X,
+  SlidersHorizontal,
+  Map as MapIcon,
+  Bell,
 } from 'lucide-react';
 import { BoardingHouseListing, Coordinates, UserProfile } from '../types';
 import { ListingCard } from '../components/ListingCard';
-import { MapComponent } from '../components/MapComponent';
 import { calculateDistanceKm } from '../utils/distance';
+import { PROPERTY_TYPES, matchesPropertyTypeFilter } from '../utils/propertyTypes';
+import { loadSavedSearches, matchesSavedSearch, LANDMARK_SHORTCUTS } from '../utils/savedSearches';
 
 interface Props {
   listings: BoardingHouseListing[];
@@ -28,286 +36,388 @@ export const HomeView: React.FC<Props> = ({
   savedIds,
   currentLocationName,
   currentCoords,
-  currentUser: _currentUser,
+  currentUser,
   onOpenLocationModal,
-  onMapClick,
   onToggleSave,
   onSelectListing,
   onNavigateTab,
-  onReportListing,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedPropertyType, setSelectedPropertyType] = useState<string>('all');
   const [selectedQuickTag, setSelectedQuickTag] = useState<string | null>(null);
+  const [showFiltersDrawer, setShowFiltersDrawer] = useState(false);
+  const [hideFull, setHideFull] = useState(false);
 
-  // Mutable location filter label based on active location selection
   const primaryLocation = currentLocationName.split(',')[0].trim() || 'Visayas';
 
   const quickTags = [
-    { label: `All ${primaryLocation}`, value: 'location_match' },
+    { label: 'Available now', value: 'available' },
     { label: 'Under ₱3,000', value: 'budget' },
-    { label: 'With Aircon', value: 'aircon' },
-    { label: 'Female Only', value: 'female' },
-    { label: 'Available Now', value: 'available' },
+    { label: 'Aircon', value: 'aircon' },
+    { label: 'Female only', value: 'female' },
   ];
 
-  // Filter listings based on search and mutable quick tag
-  const filteredListings = useMemo(() => {
-    return listings.filter(item => {
-      // Demo listings only shown if approved; real user properties visible across roles
-      if (item.isIllustrativeDemo && item.status !== 'approved') return false;
+  // Saved search alerts summary
+  const savedSearchAlert = useMemo(() => {
+    const saved = loadSavedSearches(currentUser.id);
+    if (saved.length === 0) return null;
+    let totalMatches = 0;
+    let topLabel = saved[0].label;
+    let topCount = 0;
+    saved.forEach((s) => {
+      const count = listings.filter((l) => matchesSavedSearch(l, s) && l.totalAvailableBeds > 0).length;
+      if (count > topCount) {
+        topCount = count;
+        topLabel = s.label;
+      }
+      totalMatches += count;
+    });
+    if (totalMatches === 0) return null;
+    return { savedCount: saved.length, topLabel, topCount };
+  }, [currentUser.id, listings]);
 
-      // Text search
+  const filteredListings = useMemo(() => {
+    return listings.filter((item) => {
+      if (item.isIllustrativeDemo && item.status !== 'approved') return false;
+      if (!matchesPropertyTypeFilter(item.propertyType, selectedPropertyType)) return false;
+      if (hideFull && item.totalAvailableBeds <= 0) return false;
+
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
-        const matchesTitle = item.title.toLowerCase().includes(q);
-        const matchesBarangay = item.barangay.toLowerCase().includes(q);
-        const matchesCity = item.city.toLowerCase().includes(q);
-        const matchesDesc = item.shortDescription.toLowerCase().includes(q);
-        const matchesLandmark = item.nearbyLandmark.toLowerCase().includes(q);
-        if (!matchesTitle && !matchesBarangay && !matchesCity && !matchesDesc && !matchesLandmark) {
-          return false;
-        }
-      }
-
-      // Dynamic Location filter
-      if (selectedQuickTag === 'location_match') {
-        const locQ = primaryLocation.toLowerCase();
-        const matches = 
-          item.barangay.toLowerCase().includes(locQ) ||
-          item.city.toLowerCase().includes(locQ) ||
-          item.province.toLowerCase().includes(locQ) ||
-          item.nearbyLandmark.toLowerCase().includes(locQ);
+        const matches =
+          item.title.toLowerCase().includes(q) ||
+          item.barangay.toLowerCase().includes(q) ||
+          item.city.toLowerCase().includes(q) ||
+          item.shortDescription.toLowerCase().includes(q) ||
+          item.nearbyLandmark.toLowerCase().includes(q) ||
+          (item.propertyType || '').toLowerCase().includes(q);
         if (!matches) return false;
       }
 
-      // Quick Tag filters
-      if (selectedQuickTag === 'budget') {
-        if (item.minMonthlyRent > 3000) return false;
-      }
+      if (selectedQuickTag === 'budget' && item.minMonthlyRent > 3000) return false;
       if (selectedQuickTag === 'aircon') {
-        const hasAircon = item.rooms.some(r => r.hasAircon) || item.amenities.some(a => a.toLowerCase().includes('aircon'));
+        const hasAircon =
+          item.rooms.some((r) => r.hasAircon) ||
+          item.amenities.some((a) => a.toLowerCase().includes('aircon'));
         if (!hasAircon) return false;
       }
       if (selectedQuickTag === 'female') {
-        const hasFemale = item.rooms.some(r => r.genderRule === 'female_only');
+        const hasFemale =
+          item.genderPolicy === 'female_only' ||
+          item.rooms.some((r) => r.genderRule === 'female_only');
         if (!hasFemale) return false;
       }
-      if (selectedQuickTag === 'available') {
-        if (item.totalAvailableBeds <= 0) return false;
-      }
+      if (selectedQuickTag === 'available' && item.totalAvailableBeds <= 0) return false;
 
       return true;
     });
-  }, [listings, searchQuery, selectedQuickTag, primaryLocation]);
+  }, [listings, searchQuery, selectedPropertyType, selectedQuickTag, hideFull]);
 
-  // Calculate distances and sort by distance
   const listingsWithDistance = useMemo(() => {
-    return filteredListings.map(listing => {
-      const distanceKm = calculateDistanceKm(currentCoords, {
-        lat: listing.latitude,
-        lng: listing.longitude,
-      });
-      return { listing, distanceKm };
-    }).sort((a, b) => a.distanceKm - b.distanceKm);
+    return filteredListings
+      .map((listing) => ({
+        listing,
+        distanceKm: calculateDistanceKm(currentCoords, {
+          lat: listing.latitude,
+          lng: listing.longitude,
+        }),
+      }))
+      .sort((a, b) => a.distanceKm - b.distanceKm);
   }, [filteredListings, currentCoords]);
 
+  const activeFilterCount =
+    (selectedPropertyType !== 'all' ? 1 : 0) + (hideFull ? 1 : 0);
+
+  const hasAnyFilter =
+    Boolean(searchQuery.trim()) ||
+    selectedPropertyType !== 'all' ||
+    Boolean(selectedQuickTag) ||
+    hideFull;
+
+  const clearAllFilters = () => {
+    setSearchQuery('');
+    setSelectedPropertyType('all');
+    setSelectedQuickTag(null);
+    setHideFull(false);
+  };
+
   return (
-    <div className="space-y-6 pb-8">
-      
-      {/* Modern Hero & Search Dock */}
-      <section className="space-y-4 pt-2">
-        <div>
-          <h1 className="text-2xl sm:text-4xl font-extrabold text-slate-900 tracking-tight font-poppins">
-            Find Boarding Houses in Visayas
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-xl">
-            Live vacancies, transparent rates, and student landmarks across Cebu, Bohol, Iloilo, Leyte, and Negros.
-          </p>
+    <div className="space-y-4 pb-8">
+      {/* Compact Header & Unified Search Bar */}
+      <section className="space-y-3 pt-1">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-[#1B365D] tracking-tight font-poppins">
+              Stays near {primaryLocation}
+            </h1>
+            <p className="text-xs text-[#4A6B82] mt-0.5">
+              Verified boarding houses, apartments, and studios across Visayas.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigateTab('library')}
+            className="self-start sm:self-auto text-xs font-semibold text-[#4682B4] hover:text-[#1B365D] hover:underline transition cursor-pointer"
+          >
+            All listings &amp; filters ({listings.length}) &rarr;
+          </button>
         </div>
 
-        {/* Integrated Command Search Dock */}
-        <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200/90 shadow-[0_4px_24px_-4px_rgba(15,23,42,0.06)] p-2 sm:p-2.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 transition-all">
-          
+        {/* Single Search + Location + Filters Row */}
+        <div className="bg-white rounded-2xl border border-[#CFDEEA] p-1.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5">
           {/* Location Trigger */}
           <button
             type="button"
             onClick={onOpenLocationModal}
-            className="flex items-center justify-between sm:justify-start gap-2.5 px-3 py-2 sm:py-2.5 rounded-xl sm:rounded-2xl bg-slate-50 hover:bg-slate-100/90 border border-slate-200/80 text-left transition-colors cursor-pointer shrink-0 sm:max-w-xs"
-            title="Click to select city, town or barangay"
+            className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[#F6F9FB] hover:bg-[#EAF2F8] border border-[#EAF2F8] text-left transition cursor-pointer shrink-0 sm:max-w-[220px]"
+            title="Change location"
           >
-            <div className="w-7 h-7 rounded-lg bg-sky-100 text-sky-700 flex items-center justify-center shrink-0">
-              <MapPin className="w-4 h-4" />
-            </div>
-            <div className="truncate">
-              <span className="text-[10px] text-slate-400 block font-medium uppercase tracking-wider">Search Near</span>
-              <span className="font-bold text-xs text-slate-900 truncate block">{currentLocationName}</span>
-            </div>
-            <span className="text-[10px] font-bold text-sky-700 bg-white border border-slate-200 px-2 py-0.5 rounded-md ml-auto sm:ml-2">
-              Change
+            <MapPin className="w-4 h-4 text-[#4682B4] shrink-0" />
+            <span className="font-semibold text-xs text-[#1B365D] truncate flex-1">
+              {primaryLocation}
             </span>
+            <span className="text-[11px] font-semibold text-[#4682B4]">Change</span>
           </button>
 
-          {/* Divider on Desktop */}
-          <div className="hidden sm:block w-px h-8 bg-slate-200" />
+          <div className="hidden sm:block w-px h-6 bg-[#EAF2F8]" />
 
-          {/* Search Input Bar */}
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+          {/* Search Input */}
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 text-[#6F8796] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
-              placeholder="Search by dorm title, street, barangay, or landmark..."
+              placeholder="Search street, barangay, or landmark (IT Park, USC...)"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-10 pr-9 py-2.5 sm:py-3 bg-transparent text-xs sm:text-sm text-slate-900 placeholder-slate-400 focus:outline-hidden"
+              className="w-full pl-9 pr-8 py-2 bg-transparent text-xs sm:text-sm text-[#1B365D] placeholder-[#6F8796] focus:outline-hidden"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 transition cursor-pointer"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#6F8796] hover:text-[#1B365D] cursor-pointer"
                 aria-label="Clear search"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
+
+          {/* Filters Toggle */}
+          <button
+            type="button"
+            onClick={() => setShowFiltersDrawer((prev) => !prev)}
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 border ${
+              showFiltersDrawer || activeFilterCount > 0
+                ? 'bg-[#1B365D] text-white border-[#1B365D]'
+                : 'bg-[#F6F9FB] text-[#1B365D] border-[#CFDEEA] hover:bg-[#EAF2F8]'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}</span>
+          </button>
         </div>
 
-        {/* Quick Filter Chips (Interactive Segmented Controls) */}
-        <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar items-center">
-          {quickTags.map((tag) => {
-            const isSelected = selectedQuickTag === tag.value;
-            return (
-              <button
-                key={tag.value}
-                onClick={() => setSelectedQuickTag(isSelected ? null : tag.value)}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all cursor-pointer border ${
-                  isSelected
-                    ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
-                    : 'bg-white hover:bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300'
-                }`}
-              >
-                {tag.label}
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Real-time Interactive Map */}
-      <section className="space-y-2">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded-lg bg-sky-50 text-sky-700 flex items-center justify-center">
-              <Building2 className="w-3.5 h-3.5" />
-            </div>
-            <h2 className="font-bold text-xs text-slate-900 uppercase tracking-wider font-poppins">
-              Interactive Map
-            </h2>
-          </div>
-          <span className="text-xs text-slate-500 font-medium">
-            {filteredListings.length} {filteredListings.length === 1 ? 'place' : 'places'} shown
-          </span>
-        </div>
-
-        <div className="rounded-2xl sm:rounded-3xl overflow-hidden border border-slate-200 shadow-sm">
-          <MapComponent
-            listings={filteredListings}
-            center={currentCoords}
-            zoom={14}
-            locationName={currentLocationName}
-            onSelectListing={onSelectListing}
-            onMapClick={onMapClick}
-            heightClass="h-56 sm:h-72"
-          />
-        </div>
-      </section>
-
-      {/* Boarding Houses List Section */}
-      <section className="space-y-4 pt-2">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="font-extrabold text-lg sm:text-xl text-slate-900 font-poppins">
-              Available near {primaryLocation}
-            </h2>
-            <p className="text-xs text-slate-500">Sorted by distance from your chosen location</p>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {onReportListing && (
-              <button
-                type="button"
-                onClick={() => onReportListing(listings[0] || null as any)}
-                className="py-1.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer"
-                title="Report a bad experience with a host or boarding house"
-              >
-                <Flag className="w-3.5 h-3.5 text-rose-600" />
-                <span className="hidden sm:inline">Report Host/Issue</span>
-                <span className="sm:hidden">Report</span>
-              </button>
-            )}
-
-            <button
-              onClick={() => onNavigateTab('library')}
-              className="text-xs font-bold text-sky-700 hover:text-sky-900 hover:underline transition"
-            >
-              All Listings ({listings.length}) &rarr;
-            </button>
-          </div>
-        </div>
-
-        {/* Loading State during live scrape */}
-        {isLoading ? (
-          <div className="p-12 bg-white rounded-3xl border border-slate-200 text-center space-y-3 shadow-xs">
-            <Loader2 className="w-8 h-8 text-sky-600 animate-spin mx-auto" />
-            <h3 className="font-bold text-sm text-slate-900 font-poppins">Searching listings...</h3>
-            <p className="text-xs text-slate-500">Finding verified accommodations near {currentLocationName}</p>
-          </div>
-        ) : listingsWithDistance.length === 0 ? (
-          <div className="p-12 bg-white rounded-3xl border border-slate-200 text-center space-y-3 shadow-xs">
-            <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
-              <AlertCircle className="w-6 h-6" />
-            </div>
-            <h3 className="font-bold text-base text-slate-900 font-poppins">Boarding houses not available.</h3>
-            <p className="text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
-              No boarding houses found near {primaryLocation}. Try searching another town or city in the Visayas.
-            </p>
-            <div className="flex justify-center gap-2 pt-2">
-              <button
-                onClick={onOpenLocationModal}
-                className="py-2.5 px-4 bg-slate-900 text-white rounded-xl text-xs font-semibold hover:bg-slate-800 transition cursor-pointer"
-              >
-                Choose Another Town
-              </button>
-              {(searchQuery || selectedQuickTag) && (
+        {/* Collapsible Filters Drawer */}
+        {showFiltersDrawer && (
+          <div className="bg-white rounded-2xl border border-[#CFDEEA] p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-[#1B365D]">Property type</span>
+              {hasAnyFilter && (
                 <button
-                  onClick={() => {
-                    setSearchQuery('');
-                    setSelectedQuickTag(null);
-                  }}
-                  className="py-2.5 px-4 border border-slate-200 text-slate-700 rounded-xl text-xs font-semibold hover:bg-slate-50 transition cursor-pointer"
+                  type="button"
+                  onClick={clearAllFilters}
+                  className="text-xs font-semibold text-[#4682B4] hover:underline cursor-pointer"
                 >
-                  Clear Filters
+                  Clear all
                 </button>
               )}
             </div>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-            {listingsWithDistance.map(({ listing, distanceKm }) => (
-              <ListingCard
-                key={listing.id}
-                listing={listing}
-                distanceKm={distanceKm}
-                isSaved={savedIds.includes(listing.id)}
-                onToggleSave={onToggleSave}
-                onSelectListing={onSelectListing}
-                onReport={onReportListing}
-              />
-            ))}
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSelectedPropertyType('all')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer border ${
+                  selectedPropertyType === 'all'
+                    ? 'bg-[#1B365D] text-white border-[#1B365D]'
+                    : 'bg-[#F6F9FB] text-[#4A6B82] border-[#CFDEEA] hover:bg-[#EAF2F8]'
+                }`}
+              >
+                All types
+              </button>
+              {PROPERTY_TYPES.map((type) => {
+                const isActive = selectedPropertyType === type;
+                return (
+                  <button
+                    key={type}
+                    type="button"
+                    onClick={() => setSelectedPropertyType(isActive ? 'all' : type)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer border ${
+                      isActive
+                        ? 'bg-[#1B365D] text-white border-[#1B365D]'
+                        : 'bg-[#F6F9FB] text-[#4A6B82] border-[#CFDEEA] hover:bg-[#EAF2F8]'
+                    }`}
+                  >
+                    {type}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="pt-2 border-t border-[#EAF2F8] flex flex-wrap items-center justify-between gap-3">
+              <label className="flex items-center gap-2 text-xs text-[#1B365D] font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={hideFull}
+                  onChange={(e) => setHideFull(e.target.checked)}
+                  className="rounded accent-[#4682B4]"
+                />
+                <span>Hide already-filled properties</span>
+              </label>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[11px] text-[#6F8796]">Near:</span>
+                {LANDMARK_SHORTCUTS.slice(0, 4).map((lm) => (
+                  <button
+                    key={lm}
+                    type="button"
+                    onClick={() => setSearchQuery(searchQuery === lm ? '' : lm)}
+                    className={`px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer transition ${
+                      searchQuery === lm
+                        ? 'bg-[#4682B4] text-white'
+                        : 'bg-[#EAF2F8] text-[#1B365D] hover:bg-[#CFDEEA]/60'
+                    }`}
+                  >
+                    {lm}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         )}
+
+        {/* Quick Filters + View Mode Switcher */}
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+            {quickTags.map((tag) => {
+              const isSelected = selectedQuickTag === tag.value;
+              return (
+                <button
+                  key={tag.value}
+                  type="button"
+                  onClick={() => setSelectedQuickTag(isSelected ? null : tag.value)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer border ${
+                    isSelected
+                      ? 'bg-[#1B365D] text-white border-[#1B365D]'
+                      : 'bg-white hover:bg-[#EAF2F8] text-[#4A6B82] border-[#CFDEEA]'
+                  }`}
+                >
+                  {tag.label}
+                </button>
+              );
+            })}
+            {hasAnyFilter && (
+              <button
+                type="button"
+                onClick={clearAllFilters}
+                className="px-2 py-1.5 text-xs font-semibold text-[#4682B4] hover:underline whitespace-nowrap cursor-pointer"
+              >
+                Reset
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigateTab('library')}
+            className="px-3 py-1.5 rounded-xl bg-[#EAF2F8] hover:bg-[#DFECF6] text-[#1B365D] border border-[#CFDEEA] text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shrink-0"
+          >
+            <MapIcon className="w-3.5 h-3.5 text-[#4682B4]" />
+            <span>Explore map</span>
+          </button>
+        </div>
+
+        {/* Saved Search Alert Banner */}
+        {savedSearchAlert && (
+          <button
+            type="button"
+            onClick={() => onNavigateTab('library')}
+            className="w-full px-3.5 py-2.5 bg-[#EAF2F8] hover:bg-[#DFECF6] border border-[#CFDEEA] rounded-xl flex items-center justify-between gap-2 text-left transition cursor-pointer"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Bell className="w-3.5 h-3.5 text-[#4682B4] shrink-0" />
+              <span className="text-xs text-[#1B365D] truncate">
+                <strong className="font-semibold tabular-nums">{savedSearchAlert.topCount}</strong> open matches for your saved search{' '}
+                <strong className="font-semibold">{savedSearchAlert.topLabel}</strong>
+              </span>
+            </div>
+            <span className="text-xs font-semibold text-[#4682B4] shrink-0">View &rarr;</span>
+          </button>
+        )}
       </section>
+
+      {/* Main Listings Grid */}
+      {isLoading ? (
+        <div className="p-12 bg-white rounded-2xl border border-[#CFDEEA] text-center space-y-2">
+          <Loader2 className="w-7 h-7 text-[#4682B4] animate-spin mx-auto" />
+          <h3 className="font-bold text-sm text-[#1B365D]">Loading properties...</h3>
+          <p className="text-xs text-[#4A6B82]">Finding stays near {currentLocationName}</p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between text-xs text-[#4A6B82] px-0.5">
+            <span className="tabular-nums">
+              <strong className="text-[#1B365D] font-semibold">{listingsWithDistance.length}</strong>{' '}
+              {listingsWithDistance.length === 1 ? 'property' : 'properties'} · sorted by distance
+            </span>
+            {selectedPropertyType !== 'all' && (
+              <span className="font-medium text-[#4682B4]">{selectedPropertyType}</span>
+            )}
+          </div>
+
+          {listingsWithDistance.length === 0 ? (
+            <div className="p-10 bg-white rounded-2xl border border-[#CFDEEA] text-center space-y-3">
+              <AlertCircle className="w-8 h-8 text-[#6F8796] mx-auto" />
+              <h3 className="font-bold text-base text-[#1B365D]">No matching properties</h3>
+              <p className="text-xs text-[#4A6B82] max-w-sm mx-auto">
+                Try another town, clear your filters, or view all listings across Visayas.
+              </p>
+              <div className="flex justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={onOpenLocationModal}
+                  className="py-2 px-4 bg-[#1B365D] text-white rounded-xl text-xs font-semibold hover:bg-[#132846] transition cursor-pointer"
+                >
+                  Change location
+                </button>
+                {hasAnyFilter && (
+                  <button
+                    type="button"
+                    onClick={clearAllFilters}
+                    className="py-2 px-4 border border-[#CFDEEA] text-[#1B365D] rounded-xl text-xs font-semibold hover:bg-[#EAF2F8] transition cursor-pointer"
+                  >
+                    Clear filters
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {listingsWithDistance.map(({ listing, distanceKm }) => (
+                <ListingCard
+                  key={listing.id}
+                  listing={listing}
+                  distanceKm={distanceKm}
+                  isSaved={savedIds.includes(listing.id)}
+                  onToggleSave={onToggleSave}
+                  onSelectListing={onSelectListing}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

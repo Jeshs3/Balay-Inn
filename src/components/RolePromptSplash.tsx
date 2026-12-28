@@ -1,16 +1,27 @@
 import React, { useState } from 'react';
-import { 
-  Building, Search, User, X, ArrowRight, 
-  Sparkles, Phone, Shield, Mail, Lock, Loader2, CheckCircle2, ShieldAlert,
-  LogIn, UserPlus
+import {
+  Building,
+  User,
+  X,
+  ArrowRight,
+  Phone,
+  Mail,
+  Lock,
+  Loader2,
+  CheckCircle2,
+  ShieldAlert,
+  Eye,
+  EyeOff,
+  ChevronLeft,
 } from 'lucide-react';
 import { BalayInnLogo } from './icons/BalayInnLogo';
 import { UserProfile, UserRole } from '../types';
 import { storageService } from '../services/storage';
-import { 
-  signUpWithSupabaseAuth, 
+import {
+  signUpWithSupabaseAuth,
   signInWithSupabaseAuth,
-  signInWithGoogleOAuth
+  signInWithGoogleOAuth,
+  resetUserPassword,
 } from '../services/userService';
 import { toFriendlyErrorMessage } from '../utils/friendlyError';
 import { formatCapitalizedName } from '../utils/nameFormatter';
@@ -22,6 +33,7 @@ interface Props {
   onPersonalizedSignIn?: (user: UserProfile) => void;
   onClose?: () => void;
   canDismiss?: boolean;
+  noticeMessage?: string | null;
 }
 
 export const RolePromptSplash: React.FC<Props> = ({
@@ -31,124 +43,141 @@ export const RolePromptSplash: React.FC<Props> = ({
   onPersonalizedSignIn,
   onClose,
   canDismiss = true,
+  noticeMessage = null,
 }) => {
-  // Active Persona: 'renter' or 'host' (guaranteed accounts; guest is unauthenticated exploration)
-  const [activePersona, setActivePersona] = useState<'renter' | 'host'>(
+  const [selectedRole, setSelectedRole] = useState<'renter' | 'host'>(
     currentRole === 'host' ? 'host' : 'renter'
   );
 
-  // Authentication mode: 'signin' (log in) vs 'signup' (register new)
-  const rememberedEmail = typeof window !== 'undefined' ? (localStorage.getItem('balayinn_remembered_email') || '') : '';
-  const [authMode, setAuthMode] = useState<'signin' | 'signup'>(rememberedEmail ? 'signin' : 'signup');
+  const rememberedEmail =
+    typeof window !== 'undefined' ? localStorage.getItem('balayinn_remembered_email') || '' : '';
+  const [authMode, setAuthMode] = useState<'signin' | 'signup' | 'forgot_password'>('signin');
 
-  // Form states mapped to public.users
+  // Form fields
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState(rememberedEmail);
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
-  // Status & feedback
+  // Feedback states
   const [isLoading, setIsLoading] = useState(false);
-  const [loadingMsg, setLoadingMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
-  // Third Party Google Sign-In
-  const handleThirdPartySignIn = async (roleToUse: UserRole) => {
+  const handleThirdPartySignIn = async () => {
     setIsLoading(true);
-    setLoadingMsg(`Connecting Google Sign-In as ${roleToUse.toUpperCase()}...`);
     setError(null);
-
+    setSuccessMsg(null);
     try {
-      sessionStorage.setItem("selectedRole", roleToUse);
-      await signInWithGoogleOAuth(roleToUse);
+      sessionStorage.setItem('selectedRole', selectedRole);
+      await signInWithGoogleOAuth(selectedRole);
     } catch (err: any) {
       setIsLoading(false);
-      setLoadingMsg(null);
-      setError(`Google sign-in error: ${err.message || 'OAuth redirect failed'}`);
+      setError(
+        toFriendlyErrorMessage(
+          err,
+          'Google sign-in is unavailable right now. Please use email and password.'
+        )
+      );
     }
   };
 
-  // Direct Sign In with Email & Password
-  const handleSignIn = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
+  const handleForgotPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSuccessMsg(null);
     if (!email.trim() || !email.includes('@')) {
       setError('Please enter a valid email address.');
       return;
     }
-    if (!password.trim()) {
+    setIsLoading(true);
+    try {
+      const res = await resetUserPassword({ email_ad: email.trim().toLowerCase() });
+      setIsLoading(false);
+      if (res.success) {
+        setSuccessMsg(
+          'Password reset link sent. Please check your email inbox to set a new password.'
+        );
+      } else {
+        setError(toFriendlyErrorMessage(res.error, 'Could not send reset link. Please try again.'));
+      }
+    } catch (err: any) {
+      setIsLoading(false);
+      setError(toFriendlyErrorMessage(err, 'Could not send reset link. Please try again.'));
+    }
+  };
+
+  const handleSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSuccessMsg(null);
+
+    if (!email.trim() || !email.includes('@')) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+    if (!password) {
       setError('Please enter your password.');
       return;
     }
 
-    const targetRole: UserRole = activePersona;
-
-    setError(null);
     setIsLoading(true);
-    setLoadingMsg(`Signing in as ${targetRole === 'host' ? 'Host' : 'Renter'}...`);
-
     try {
       const result = await signInWithSupabaseAuth({
         email_ad: email.trim().toLowerCase(),
-        password: password.trim(),
-        selectedRole: targetRole,
+        password,
+        selectedRole,
       });
 
       if (!result.success || !result.user) {
-        setError(toFriendlyErrorMessage(result.error, 'Failed to sign in. Please verify your email and password, or register a new account.'));
+        setError(
+          toFriendlyErrorMessage(
+            result.error,
+            'Failed to sign in. Please verify your email and password.'
+          )
+        );
         setIsLoading(false);
-        setLoadingMsg(null);
         return;
       }
 
-      // Check if user authenticated with Admin credentials
       if (result.user.role === 'admin') {
-        const adminUser: UserProfile = {
-          ...result.user,
-          role: 'admin',
-          isHost: false,
-        };
+        const adminUser: UserProfile = { ...result.user, role: 'admin', isHost: false };
         try {
           localStorage.setItem('balayinn_remembered_email', email.trim().toLowerCase());
           localStorage.setItem('balayinn_current_user', JSON.stringify(adminUser));
         } catch {}
-
         sessionStorage.setItem('bh_admin_auth', 'true');
         sessionStorage.setItem('bh_role_selected_session', 'true');
-        storageService.setCurrentUser(adminUser);
-
-        setSuccessMsg(`Municipal Admin verified! Redirecting to City Verification Desk...`);
+        storageService.setCurrentUser(adminUser, true);
+        setSuccessMsg('Admin verified. Opening verification desk...');
         setIsLoading(false);
-        setLoadingMsg(null);
-
         setTimeout(() => {
           window.location.href = '/admin.html';
-        }, 600);
+        }, 500);
         return;
       }
 
-      // Enforce the selected role and prevent reverting to guest
+      const resolvedRole: UserRole = result.user.role === 'host' ? 'host' : 'renter';
       const finalUser: UserProfile = {
         ...result.user,
-        role: targetRole,
-        isHost: targetRole === 'host',
+        role: resolvedRole,
+        isHost: resolvedRole === 'host',
       };
 
-      // Remember email for future one-click login
       try {
         localStorage.setItem('balayinn_remembered_email', email.trim().toLowerCase());
         localStorage.setItem('balayinn_current_user', JSON.stringify(finalUser));
       } catch {}
 
-      setSuccessMsg(`Welcome back, ${finalUser.name}! Signed in as ${targetRole === 'host' ? 'Host' : 'Renter'}.`);
+      setSuccessMsg(`Welcome back, ${finalUser.name}.`);
       setIsLoading(false);
-      setLoadingMsg(null);
 
       sessionStorage.setItem('bh_role_selected_session', 'true');
-      sessionStorage.setItem('selectedRole', targetRole);
-      storageService.setCurrentUser(finalUser);
+      sessionStorage.setItem('selectedRole', resolvedRole);
+      storageService.setCurrentUser(finalUser, true);
 
       setTimeout(() => {
         if (onPersonalizedSignIn) {
@@ -157,40 +186,39 @@ export const RolePromptSplash: React.FC<Props> = ({
           onSelectRole(finalUser.role);
         }
         if (onClose) onClose();
-      }, 500);
+      }, 450);
     } catch (err: any) {
       setIsLoading(false);
-      setLoadingMsg(null);
-      setError(err.message || 'Login failed. Please verify your credentials.');
+      setError(toFriendlyErrorMessage(err, 'Login failed. Please verify your credentials.'));
     }
   };
 
-  // Submit Registration (Renter or Host) -> public.users & local persistence
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError(null);
+    setSuccessMsg(null);
+
     if (!name.trim()) {
-      setError(`Please enter your ${activePersona === 'host' ? 'host or boarding house' : 'full'} name.`);
+      setError(
+        `Please enter your ${selectedRole === 'host' ? 'host or property' : 'full'} name.`
+      );
       return;
     }
     if (!phone.trim() || phone.trim().length < 7) {
-      setError('Please provide a valid contact number (at least 7 digits).');
-      return;
-    }
-    if (!password.trim() || password.trim().length < 6) {
-      setError('Please choose a password with at least 6 characters.');
+      setError('Please enter a valid mobile number (at least 7 digits).');
       return;
     }
     if (!email.trim() || !email.includes('@')) {
       setError('Please enter a valid email address.');
       return;
     }
+    if (!password || password.length < 6) {
+      setError('Password must be at least 6 characters.');
+      return;
+    }
 
     const email_ad = email.trim().toLowerCase();
-    const targetRole: UserRole = activePersona;
-
-    setError(null);
     setIsLoading(true);
-    setLoadingMsg(`Registering new ${targetRole === 'host' ? 'Host' : 'Renter'} account...`);
 
     try {
       const capitalizedFullName = formatCapitalizedName(name.trim());
@@ -198,22 +226,35 @@ export const RolePromptSplash: React.FC<Props> = ({
         name: capitalizedFullName,
         contact_no: phone.trim(),
         email_ad,
-        password: password.trim(),
-        role: targetRole,
+        password,
+        role: selectedRole,
       });
 
-      if (!result.success || !result.user) {
-        setError(toFriendlyErrorMessage(result.error, 'Failed to complete registration. Please check your details and try again.'));
+      if (result.needsEmailConfirmation) {
+        setSuccessMsg(
+          result.error || 'Account created. Please confirm your email address, then sign in.'
+        );
         setIsLoading(false);
-        setLoadingMsg(null);
+        setAuthMode('signin');
+        return;
+      }
+
+      if (!result.success || !result.user) {
+        setError(
+          toFriendlyErrorMessage(
+            result.error,
+            'Failed to create account. Please check your details and try again.'
+          )
+        );
+        setIsLoading(false);
         return;
       }
 
       const finalUser: UserProfile = {
         ...result.user,
         name: capitalizedFullName,
-        role: targetRole,
-        isHost: targetRole === 'host',
+        role: selectedRole,
+        isHost: selectedRole === 'host',
       };
 
       try {
@@ -221,395 +262,561 @@ export const RolePromptSplash: React.FC<Props> = ({
         localStorage.setItem('balayinn_current_user', JSON.stringify(finalUser));
       } catch {}
 
-      setSuccessMsg(`Account created successfully as ${targetRole === 'host' ? 'Host' : 'Renter'}!`);
+      setSuccessMsg('Account created. Welcome to Balay-Inn.');
       setIsLoading(false);
-      setLoadingMsg(null);
 
       sessionStorage.setItem('bh_role_selected_session', 'true');
-      sessionStorage.setItem('selectedRole', targetRole);
-      storageService.setCurrentUser(finalUser);
+      sessionStorage.setItem('selectedRole', selectedRole);
+      storageService.setCurrentUser(finalUser, true);
 
       setTimeout(() => {
         if (onPersonalizedSignIn) {
           onPersonalizedSignIn(finalUser);
         } else {
-          onSelectRole(targetRole);
+          onSelectRole(selectedRole);
         }
         if (onClose) onClose();
-      }, 500);
+      }, 450);
     } catch (err: any) {
       setIsLoading(false);
-      setLoadingMsg(null);
-      setError(err.message || 'Error during registration.');
+      setError(toFriendlyErrorMessage(err, 'Error during registration. Please try again.'));
     }
   };
 
-  // Continue as Guest (Unauthenticated exploration without creating or modifying user record)
   const handleContinueGuest = () => {
     sessionStorage.setItem('bh_role_selected_session', 'true');
+    sessionStorage.setItem('bh_platform_started', 'true');
     sessionStorage.setItem('selectedRole', 'guest');
     const guestUser = storageService.switchDemoRole('guest');
-    
+    if (onClose) onClose();
     if (onPersonalizedSignIn) {
       onPersonalizedSignIn(guestUser);
     } else {
       onSelectRole('guest');
     }
-    if (onClose) onClose();
   };
 
+  const heading =
+    authMode === 'forgot_password'
+      ? 'Reset password'
+      : authMode === 'signup'
+      ? 'Create your account'
+      : 'Welcome back';
+
+  const subtitle =
+    authMode === 'forgot_password'
+      ? 'Enter your email and we will send a reset link.'
+      : authMode === 'signup'
+      ? 'Join Balay-Inn as a renter or property host.'
+      : 'Sign in to access saved homes, messages, and viewings.';
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/65 backdrop-blur-xs animate-in fade-in duration-150 overflow-y-auto">
-      <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-[#CFDEEA] overflow-hidden flex flex-col my-auto max-h-[92vh]">
-        
-        {/* Top Header with Balay-INN Branding - Clickable BH logo exits */}
-        <div className="px-5 pt-3.5 pb-2.5 flex items-center justify-between border-b border-slate-100 bg-[#F6F9FB]">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-0.5 rounded-xl hover:scale-105 transition-transform cursor-pointer focus:outline-hidden"
-              title="Click Balay-Inn logo to return"
-            >
-              <BalayInnLogo size={32} />
-            </button>
-            <div>
-              <span className="font-extrabold text-sm text-[#1B365D] tracking-tight">Balay-INN</span>
-              <span className="ml-1.5 text-[9px] bg-[#EAF2F8] text-[#4682B4] font-bold px-1.5 py-0.2 rounded-full border border-[#CFDEEA]">
-                VISAYAS
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <a
-              href="/admin.html"
-              className="p-1.5 rounded-xl text-slate-400 hover:text-purple-700 hover:bg-purple-50 transition-colors"
-              title="Municipal Regulatory & Verification Desk (Authorized Officials)"
-              aria-label="Municipal Regulatory & Verification Desk"
-            >
-              <ShieldAlert size={15} className="text-purple-600" />
-            </a>
-          </div>
-        </div>
-
-        {/* Hero image banner */}
-        <div className="relative aspect-16/6 w-full overflow-hidden bg-slate-900 shrink-0">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-label={heading}
+    >
+      <div className="w-full max-w-[440px] md:max-w-[780px] bg-white rounded-3xl shadow-2xl overflow-hidden my-auto max-h-[92vh] grid grid-cols-1 md:grid-cols-12 items-stretch">
+        {/* Left Visual Column (Desktop) */}
+        <div className="hidden md:flex md:col-span-5 relative overflow-hidden bg-[#1B365D] flex-col justify-between p-7 text-white">
           <img
             src="/src/assets/images/balay_inn_hero_1790570252307.jpg"
-            alt="Balay-Inn Boarding House"
+            alt="Verified boarding house residence in Visayas"
             referrerPolicy="no-referrer"
-            className="w-full h-full object-cover opacity-85"
+            className="absolute inset-0 w-full h-full object-cover"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/30 to-transparent flex flex-col justify-end p-4 text-white">
-            <div className="flex items-center gap-1.5 text-[10px] font-semibold text-sky-400 mb-1">
-              <Sparkles size={12} />
-              <span>Verified Visayas Boarding Houses</span>
-            </div>
-            <h2 className="text-lg sm:text-xl font-extrabold leading-tight font-poppins">
-              {authMode === 'signin' 
-                ? (activePersona === 'host' ? 'Host Portal Log In' : 'Renter Account Log In')
-                : (activePersona === 'host' ? 'Register Landlord Account' : 'Create Renter Account')
-              }
-            </h2>
-          </div>
-        </div>
+          <div
+            className="absolute inset-0 bg-gradient-to-t from-[#0F2340]/92 via-[#1B365D]/55 to-[#1B365D]/40"
+            aria-hidden="true"
+          />
 
-        {/* Modal Scrollable Body */}
-        <div className="p-4 sm:p-6 space-y-4 overflow-y-auto">
-          
-          {/* Loading status banner */}
-          {isLoading && (
-            <div className="p-2.5 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900 font-semibold flex items-center gap-2 animate-in fade-in">
-              <Loader2 size={15} className="animate-spin text-sky-600" />
-              <span>{loadingMsg || 'Authenticating...'}</span>
-            </div>
-          )}
-
-          {/* Success status banner */}
-          {successMsg && (
-            <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-bold flex items-center gap-2 animate-in fade-in">
-              <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
-              <span>{successMsg}</span>
-            </div>
-          )}
-
-          {/* Error status banner */}
-          {error && (
-            <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium flex items-start gap-2 animate-in fade-in">
-              <ShieldAlert size={15} className="text-rose-600 shrink-0 mt-0.5" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          {/* Mode Switcher Tabs: Log In vs Register New */}
-          <div className="flex bg-slate-100 p-1 rounded-xl">
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode('signin');
-                setError(null);
-                setSuccessMsg(null);
-              }}
-              className={`flex-1 py-2 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5 font-poppins ${
-                authMode === 'signin'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              <LogIn size={13} />
-              <span>Log In</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode('signup');
-                setError(null);
-                setSuccessMsg(null);
-              }}
-              className={`flex-1 py-2 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5 font-poppins ${
-                authMode === 'signup'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              <UserPlus size={13} />
-              <span>Register New</span>
-            </button>
-          </div>
-
-          {/* Account Role Selector: Renter vs Host / Landlord */}
-          <div>
-            <label className="block text-[11px] font-bold text-slate-700 mb-1.5 font-poppins uppercase tracking-wider">
-              Account Role
-            </label>
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setActivePersona('renter');
-                  setError(null);
-                }}
-                className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
-                  activePersona === 'renter'
-                    ? 'border-sky-500 bg-sky-50/50 ring-2 ring-sky-500/20'
-                    : 'border-slate-200 hover:border-slate-300 bg-white'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1.5">
-                  <User size={18} className={activePersona === 'renter' ? 'text-sky-600' : 'text-slate-400'} />
-                  {activePersona === 'renter' && (
-                    <span className="text-[10px] bg-sky-600 text-white font-bold px-2 py-0.5 rounded-full">
-                      Selected
-                    </span>
-                  )}
-                </div>
-                <div>
-                  <p className="text-xs font-bold text-slate-900 font-poppins">Renter</p>
-                  <p className="text-[11px] text-slate-500 leading-tight mt-0.5">Find &amp; inquire rooms</p>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setActivePersona('host');
-                  setError(null);
-                }}
-                className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
-                  activePersona === 'host'
-                    ? 'border-blue-600 bg-blue-50/50 ring-2 ring-blue-600/20'
-                    : 'border-slate-200 hover:border-slate-300 bg-white'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1.5">
-                  <Building size={18} className={activePersona === 'host' ? 'text-blue-600' : 'text-slate-400'} />
-                  {activePersona === 'host' && (
-                    <span className="text-[10px] bg-blue-600 text-white font-bold px-2 py-0.5 rounded-full">
-                      Selected
-                    </span>
-                  )}
-                </div>
-                <div>
-                  <p className="text-xs font-bold text-slate-900 font-poppins">Host / Landlord</p>
-                  <p className="text-[11px] text-slate-500 leading-tight mt-0.5">Post &amp; manage listings</p>
-                </div>
-              </button>
-            </div>
-          </div>
-
-          {/* Google Sign In Button */}
-          <button
-            type="button"
-            onClick={() => handleThirdPartySignIn(activePersona)}
-            disabled={isLoading}
-            className="w-full py-2 px-3 bg-white hover:bg-sky-50/50 text-slate-700 border border-slate-200 hover:border-[#4682B4]/40 rounded-xl font-semibold text-xs flex items-center justify-center gap-2 transition shadow-2xs cursor-pointer"
-          >
-            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24">
-              <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.66-5.17 3.66-9.17z" />
-              <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.36 24 12 24z" />
-              <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.16 0 9.97 0 12s.45 3.84 1.25 5.42l4.03-3.15z" />
-              <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.36 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z" />
-            </svg>
-            <span>Continue with Google as {activePersona === 'host' ? 'Host' : 'Renter'}</span>
-          </button>
-
-          <div className="relative flex py-0.5 items-center">
-            <div className="grow border-t border-slate-200"></div>
-            <span className="shrink mx-2 text-[9px] text-slate-400 uppercase font-semibold">
-              {authMode === 'signin' ? 'Or log in with email' : 'Or register with email & phone'}
+          <div className="relative z-10 flex items-center gap-2.5">
+            <BalayInnLogo size={36} />
+            <span className="font-poppins font-bold text-lg tracking-tight text-white">
+              Balay-Inn
             </span>
-            <div className="grow border-t border-slate-200"></div>
           </div>
 
-          {/* MAIN FORM: LOG IN OR REGISTER */}
-          {authMode === 'signin' ? (
-            /* --- LOG IN FORM --- */
-            <form onSubmit={handleSignIn} className="space-y-3">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">Email Address *</label>
-                <div className="relative">
-                  <input
-                    type="email"
-                    required
-                    placeholder={activePersona === 'host' ? 'e.g. host@example.ph' : 'e.g. renter@example.ph'}
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="w-full text-xs p-2 pl-7.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:border-[#4682B4] focus:bg-white"
-                  />
-                  <Mail size={13} className="text-slate-400 absolute left-2.5 top-2.5" />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">Password *</label>
-                <div className="relative">
-                  <input
-                    type="password"
-                    required
-                    placeholder="••••••••"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="w-full text-xs p-2 pl-7.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:border-[#4682B4] focus:bg-white"
-                  />
-                  <Lock size={13} className="text-slate-400 absolute left-2.5 top-2.5" />
-                </div>
-              </div>
-
-              {/* LOGIN BUTTON */}
-              <button
-                type="submit"
-                disabled={isLoading}
-                className="w-full py-3 bg-slate-900 hover:bg-slate-800 active:bg-slate-950 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-2 transition shadow-xs cursor-pointer mt-2 font-poppins"
-              >
-                <LogIn size={14} className="text-sky-300" />
-                <span>
-                  {isLoading ? 'Signing In...' : `Log In as ${activePersona === 'host' ? 'Host' : 'Renter'}`}
-                </span>
-                <ArrowRight size={14} className="text-sky-300" />
-              </button>
-            </form>
-          ) : (
-            /* --- REGISTER FORM --- */
-            <form onSubmit={handleRegister} className="space-y-3">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1 font-poppins">
-                  {activePersona === 'host' ? 'Host or Boarding House Name *' : 'Your Full Name *'}
-                </label>
-                <div className="relative">
-                  <input
-                    type="text"
-                    required
-                    placeholder={activePersona === 'host' ? 'e.g. Carlos Mendoza / Pajac Haven' : 'e.g. Maria Santos'}
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    className="w-full text-xs p-2.5 pl-8 bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:border-sky-500 focus:bg-white"
-                  />
-                  <User size={14} className="text-slate-400 absolute left-2.5 top-3" />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1 font-poppins">Mobile Contact Number *</label>
-                <div className="relative">
-                  <input
-                    type="tel"
-                    required
-                    placeholder="e.g. 0917 123 4567"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    className="w-full text-xs p-2.5 pl-8 bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:border-sky-500 focus:bg-white"
-                  />
-                  <Phone size={14} className="text-slate-400 absolute left-2.5 top-3" />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1 font-poppins">Email Address *</label>
-                <div className="relative">
-                  <input
-                    type="email"
-                    required
-                    placeholder={activePersona === 'host' ? 'e.g. host@example.ph' : 'e.g. renter@example.ph'}
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="w-full text-xs p-2.5 pl-8 bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:border-sky-500 focus:bg-white"
-                  />
-                  <Mail size={14} className="text-slate-400 absolute left-2.5 top-3" />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1 font-poppins">Password (Minimum 6 characters) *</label>
-                <div className="relative">
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    placeholder="••••••••"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="w-full text-xs p-2.5 pl-8 bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:border-sky-500 focus:bg-white"
-                  />
-                  <Lock size={14} className="text-slate-400 absolute left-2.5 top-3" />
-                </div>
-              </div>
-
-              {/* REGISTER BUTTON */}
-              <button
-                type="submit"
-                disabled={isLoading}
-                className="w-full py-3 bg-slate-900 hover:bg-slate-800 active:bg-slate-950 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-2 transition shadow-xs cursor-pointer mt-2 font-poppins"
-              >
-                <UserPlus size={14} className="text-sky-300" />
-                <span>
-                  {isLoading ? 'Creating Account...' : `Register as ${activePersona === 'host' ? 'Host & Enter' : 'Renter & Start'}`}
-                </span>
-                <ArrowRight size={14} className="text-sky-300" />
-              </button>
-            </form>
-          )}
-
-          {/* GUEST EXPLORER OPTION */}
-          <div className="pt-2 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={handleContinueGuest}
-              className="w-full py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-600 hover:text-slate-800 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
-            >
-              <Search size={13} className="text-slate-500" />
-              <span>Explore as Guest without logging in</span>
-            </button>
+          <div className="relative z-10 space-y-2">
+            <h2 className="font-poppins font-bold text-2xl leading-tight text-white">
+              Find verified homes across Visayas
+            </h2>
+            <p className="text-sm text-sky-100/90 leading-relaxed">
+              Browse boarding houses, apartments, studios, and bedspaces with real-time availability.
+            </p>
+            <p className="text-xs text-sky-200/80 pt-3">
+              Cebu · Bohol · Iloilo · Leyte · Negros
+            </p>
           </div>
         </div>
 
-        {/* Security and privacy footer */}
-        <div className="px-5 py-2.5 bg-[#F6F9FB] border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-400 shrink-0">
-          <div className="flex items-center gap-1">
-            <Shield size={11} className="text-[#4682B4]" />
-            <span>Official Student &amp; Boarding House Verification Network</span>
+        {/* Right Form Column */}
+        <div className="md:col-span-7 flex flex-col overflow-y-auto max-h-[92vh]">
+          <div className="p-6 sm:p-8 flex-1 flex flex-col justify-center space-y-5">
+            {/* Header */}
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="md:hidden shrink-0">
+                  <BalayInnLogo size={38} />
+                </div>
+                <div className="min-w-0">
+                  <h1 className="font-poppins font-bold text-xl sm:text-2xl text-[#1B365D] leading-tight">
+                    {heading}
+                  </h1>
+                  <p className="text-sm text-slate-500 mt-1 leading-snug">{subtitle}</p>
+                </div>
+              </div>
+
+              {canDismiss && onClose && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="min-h-[40px] min-w-[40px] -mr-2 -mt-1 flex items-center justify-center rounded-xl text-slate-400 hover:text-[#1B365D] hover:bg-slate-100 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4682B4]"
+                  aria-label="Close"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              )}
+            </div>
+
+            {noticeMessage && !successMsg && !error && (
+              <div
+                role="status"
+                className="p-3 rounded-xl bg-[#EAF2F8] border border-[#CFDEEA] text-sm text-[#1B365D] flex items-start gap-2.5"
+              >
+                <CheckCircle2 className="w-4 h-4 text-[#4682B4] shrink-0 mt-0.5" />
+                <span>{noticeMessage}</span>
+              </div>
+            )}
+
+            {successMsg && (
+              <div
+                role="status"
+                className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-900 flex items-start gap-2.5"
+              >
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                <span>{successMsg}</span>
+              </div>
+            )}
+
+            {error && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-800 flex items-start gap-2.5"
+              >
+                <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            {authMode === 'forgot_password' ? (
+              <form onSubmit={handleForgotPassword} className="space-y-4">
+                <div>
+                  <label className="block text-sm font-medium text-[#1B365D] mb-1.5">
+                    Email address
+                  </label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="email"
+                      required
+                      placeholder="you@example.com"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      className="w-full h-11 pl-10 pr-3.5 text-sm text-slate-900 bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-[#4682B4] focus:ring-2 focus:ring-[#4682B4]/15"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isLoading}
+                  className="w-full h-12 bg-[#1B365D] hover:bg-[#132846] disabled:opacity-60 text-white rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  {isLoading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Sending link...</span>
+                    </>
+                  ) : (
+                    <span>Send reset link</span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('signin');
+                    setError(null);
+                    setSuccessMsg(null);
+                  }}
+                  className="w-full h-11 text-sm font-medium text-slate-600 hover:text-[#1B365D] rounded-xl hover:bg-slate-50 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>Back to sign in</span>
+                </button>
+              </form>
+            ) : (
+              <>
+                {/* Clean Mode Switcher */}
+                <div
+                  className="grid grid-cols-2 p-1 bg-slate-100 rounded-xl gap-1"
+                  role="tablist"
+                  aria-label="Authentication mode"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={authMode === 'signin'}
+                    onClick={() => {
+                      setAuthMode('signin');
+                      setError(null);
+                      setSuccessMsg(null);
+                    }}
+                    className={`h-10 text-sm font-semibold rounded-lg transition-all whitespace-nowrap cursor-pointer ${
+                      authMode === 'signin'
+                        ? 'bg-white text-[#1B365D] shadow-xs'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    Sign In
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={authMode === 'signup'}
+                    onClick={() => {
+                      setAuthMode('signup');
+                      setError(null);
+                      setSuccessMsg(null);
+                    }}
+                    className={`h-10 text-sm font-semibold rounded-lg transition-all whitespace-nowrap cursor-pointer ${
+                      authMode === 'signup'
+                        ? 'bg-white text-[#1B365D] shadow-xs'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    Create Account
+                  </button>
+                </div>
+
+                {authMode === 'signin' ? (
+                  <form onSubmit={handleSignIn} className="space-y-4">
+                    <div>
+                      <label className="block text-sm font-medium text-[#1B365D] mb-1.5">
+                        Email address
+                      </label>
+                      <div className="relative">
+                        <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="email"
+                          required
+                          autoComplete="email"
+                          placeholder="you@example.com"
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          className="w-full h-11 pl-10 pr-3.5 text-sm text-slate-900 bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-[#4682B4] focus:ring-2 focus:ring-[#4682B4]/15"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label className="text-sm font-medium text-[#1B365D]">Password</label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAuthMode('forgot_password');
+                            setError(null);
+                            setSuccessMsg(null);
+                            setPassword('');
+                          }}
+                          className="text-xs font-medium text-[#4682B4] hover:text-[#1B365D] hover:underline cursor-pointer"
+                        >
+                          Forgot password?
+                        </button>
+                      </div>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          required
+                          autoComplete="current-password"
+                          placeholder="Enter password"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          className="w-full h-11 pl-10 pr-11 text-sm text-slate-900 bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-[#4682B4] focus:ring-2 focus:ring-[#4682B4]/15"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 w-9 h-9 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                          aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        >
+                          {showPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={isLoading}
+                      className="w-full h-12 bg-[#1B365D] hover:bg-[#132846] active:scale-[0.99] disabled:opacity-60 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer"
+                    >
+                      {isLoading ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Signing in...</span>
+                        </>
+                      ) : (
+                        <>
+                          <span>Sign In</span>
+                          <ArrowRight className="w-4 h-4" />
+                        </>
+                      )}
+                    </button>
+
+                    <p className="text-xs text-slate-400 text-center">
+                      Your account role is detected automatically.
+                    </p>
+                  </form>
+                ) : (
+                  <form onSubmit={handleRegister} className="space-y-4">
+                    {/* Account Type Selector — ONLY on Create Account */}
+                    <div>
+                      <span className="block text-sm font-medium text-[#1B365D] mb-2">
+                        I am joining as
+                      </span>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedRole('renter');
+                            setError(null);
+                          }}
+                          className={`min-h-[68px] p-3 rounded-xl border text-left transition-all cursor-pointer flex items-start gap-2.5 ${
+                            selectedRole === 'renter'
+                              ? 'border-[#1B365D] bg-[#F4F8FB] ring-1 ring-[#1B365D]'
+                              : 'border-slate-200 bg-white hover:border-slate-300'
+                          }`}
+                        >
+                          <User
+                            className={`w-4 h-4 mt-0.5 shrink-0 ${
+                              selectedRole === 'renter' ? 'text-[#1B365D]' : 'text-slate-400'
+                            }`}
+                          />
+                          <div className="min-w-0">
+                            <span className="block text-sm font-semibold text-[#1B365D] leading-tight">
+                              Renter
+                            </span>
+                            <span className="block text-xs text-slate-500 mt-0.5 leading-tight">
+                              Find a room
+                            </span>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedRole('host');
+                            setError(null);
+                          }}
+                          className={`min-h-[68px] p-3 rounded-xl border text-left transition-all cursor-pointer flex items-start gap-2.5 ${
+                            selectedRole === 'host'
+                              ? 'border-[#1B365D] bg-[#F4F8FB] ring-1 ring-[#1B365D]'
+                              : 'border-slate-200 bg-white hover:border-slate-300'
+                          }`}
+                        >
+                          <Building
+                            className={`w-4 h-4 mt-0.5 shrink-0 ${
+                              selectedRole === 'host' ? 'text-[#1B365D]' : 'text-slate-400'
+                            }`}
+                          />
+                          <div className="min-w-0">
+                            <span className="block text-sm font-semibold text-[#1B365D] leading-tight">
+                              Host
+                            </span>
+                            <span className="block text-xs text-slate-500 mt-0.5 leading-tight">
+                              List property
+                            </span>
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-sm font-medium text-[#1B365D] mb-1.5">
+                          {selectedRole === 'host' ? 'Host or property name' : 'Full name'}
+                        </label>
+                        <div className="relative">
+                          <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            required
+                            placeholder={
+                              selectedRole === 'host' ? 'Carlos Mendoza' : 'Maria Santos'
+                            }
+                            value={name}
+                            onChange={(e) => setName(e.target.value)}
+                            className="w-full h-11 pl-10 pr-3 text-sm text-slate-900 bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-[#4682B4] focus:ring-2 focus:ring-[#4682B4]/15"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-sm font-medium text-[#1B365D] mb-1.5">
+                          Mobile number
+                        </label>
+                        <div className="relative">
+                          <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="tel"
+                            required
+                            placeholder="0917 123 4567"
+                            value={phone}
+                            onChange={(e) => setPhone(e.target.value)}
+                            className="w-full h-11 pl-10 pr-3 text-sm text-slate-900 bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-[#4682B4] focus:ring-2 focus:ring-[#4682B4]/15"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-sm font-medium text-[#1B365D] mb-1.5">
+                        Email address
+                      </label>
+                      <div className="relative">
+                        <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="email"
+                          required
+                          autoComplete="email"
+                          placeholder="you@example.com"
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          className="w-full h-11 pl-10 pr-3.5 text-sm text-slate-900 bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-[#4682B4] focus:ring-2 focus:ring-[#4682B4]/15"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-sm font-medium text-[#1B365D] mb-1.5">
+                        Password
+                      </label>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          autoComplete="new-password"
+                          placeholder="At least 6 characters"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          className="w-full h-11 pl-10 pr-11 text-sm text-slate-900 bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-[#4682B4] focus:ring-2 focus:ring-[#4682B4]/15"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 w-9 h-9 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                          aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        >
+                          {showPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={isLoading}
+                      className="w-full h-12 bg-[#1B365D] hover:bg-[#132846] active:scale-[0.99] disabled:opacity-60 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer"
+                    >
+                      {isLoading ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Creating account...</span>
+                        </>
+                      ) : (
+                        <>
+                          <span>
+                            {selectedRole === 'host'
+                              ? 'Create Host Account'
+                              : 'Create Renter Account'}
+                          </span>
+                          <ArrowRight className="w-4 h-4" />
+                        </>
+                      )}
+                    </button>
+                  </form>
+                )}
+
+                {/* Secondary Actions */}
+                <div className="space-y-3">
+                  <div className="relative flex items-center">
+                    <div className="grow border-t border-slate-200" />
+                    <span className="shrink mx-3 text-xs text-slate-400">or</span>
+                    <div className="grow border-t border-slate-200" />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleThirdPartySignIn}
+                    disabled={isLoading}
+                    className="w-full h-11 px-4 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl font-medium text-sm flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
+                  >
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.66-5.17 3.66-9.17z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.36 24 12 24z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.16 0 9.97 0 12s.45 3.84 1.25 5.42l4.03-3.15z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.36 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z"
+                      />
+                    </svg>
+                    <span>Continue with Google</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleContinueGuest}
+                    className="w-full h-10 text-sm font-medium text-slate-500 hover:text-[#1B365D] rounded-xl hover:bg-slate-50 transition-colors cursor-pointer"
+                  >
+                    Continue as guest
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* Quiet Footer */}
+            <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-400">
+              <span>Visayas · Philippines</span>
+              <a
+                href="/admin.html"
+                className="text-slate-500 hover:text-[#1B365D] transition-colors whitespace-nowrap"
+              >
+                Admin portal
+              </a>
+            </div>
           </div>
-          <span>Visayas · Philippines</span>
         </div>
       </div>
     </div>

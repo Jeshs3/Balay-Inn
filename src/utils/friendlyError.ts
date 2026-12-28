@@ -17,13 +17,38 @@ export function toFriendlyErrorMessage(
     lower.includes('network') || 
     lower.includes('failed to fetch') || 
     lower.includes('load failed') || 
+    lower.includes('authretryablefetcherror') ||
     lower.includes('econnrefused') || 
     lower.includes('timeout') ||
     lower.includes('cors') ||
     lower.includes('aborted') ||
     lower.includes('socket')
   ) {
-    return 'Your internet connection seems unstable or offline. Please check your connection and try again.';
+    return 'Unable to connect right now. Please check your internet connection and try again.';
+  }
+
+  // Specific Supabase Auth configuration / trigger errors (check before generic keyword fallback)
+  if (
+    lower.includes('provider is not enabled') ||
+    lower.includes('unsupported provider')
+  ) {
+    return 'This sign-in method (such as Google) is not enabled in your Supabase Authentication settings yet. Please sign in with Email & Password or enable the provider in Supabase.';
+  }
+
+  if (lower.includes('signups not allowed') || lower.includes('signup is disabled')) {
+    return 'New user registration is currently disabled in your Supabase Authentication settings.';
+  }
+
+  if (lower.includes('database error saving new user')) {
+    return 'Could not save the new account in the database (check Supabase Auth triggers, table constraints, or RLS policies on user_profiles).';
+  }
+
+  if (lower.includes('database error finding user') || lower.includes('database error querying schema')) {
+    return 'Authentication failed due to a database schema or trigger error in Supabase Auth. Please check your Auth logs in the Supabase dashboard.';
+  }
+
+  if (lower.includes('duplicate key') || lower.includes('unique constraint')) {
+    return 'An account with this email or ID already exists in the database.';
   }
 
   // Database / Backend technical keywords - strictly convert to UX friendly copy
@@ -64,7 +89,13 @@ export function toFriendlyErrorMessage(
     lower.includes('wrong password') ||
     lower.includes('incorrect password')
   ) {
-    return 'The email or password you entered is incorrect. Please double check and try again.';
+    if (lower.includes('wrong password') || lower.includes('incorrect password')) {
+      return 'That password is incorrect. Please try again or select Forgot password? to reset it.';
+    }
+    if (lower.includes('user not found') || lower.includes('no account')) {
+      return 'We could not find an account with that email address. Please check the spelling or create a new account.';
+    }
+    return 'Incorrect email or password. Please check your details and try again, or select Forgot password? to reset it.';
   }
 
   if (lower.includes('email not confirmed')) {

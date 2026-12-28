@@ -143,11 +143,11 @@ const VerificationModal: React.FC<{
 }> = ({ checks, verifications, onClose }) => {
   return (
     <div 
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto"
       onClick={onClose}
     >
       <div 
-        className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-[#CFDEEA] animate-in fade-in zoom-in-95 duration-200"
+        className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-6 shadow-2xl border border-[#CFDEEA] animate-in fade-in zoom-in-95 duration-200 my-auto"
         onClick={e => e.stopPropagation()}
       >
         <div className="flex items-center justify-between mb-4">

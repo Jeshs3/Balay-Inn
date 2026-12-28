@@ -131,11 +131,11 @@ export const HostAdminRequestModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/70 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl border border-[#CFDEEA] animate-in zoom-in-95 duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/70 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-200">
+      <div className="bg-white rounded-3xl max-w-lg w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-[#CFDEEA] animate-in zoom-in-95 duration-200 my-auto">
         
         {/* Header */}
-        <div className="px-6 py-4 border-b border-[#EAF2F8] flex items-center justify-between bg-[#F6F9FB]">
+        <div className="sticky top-0 z-10 px-6 py-4 border-b border-[#EAF2F8] flex items-center justify-between bg-[#F6F9FB]">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-purple-100 text-purple-700 flex items-center justify-center font-bold">
               <Mail className="w-4 h-4" />

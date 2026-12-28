@@ -1,15 +1,18 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   X, MessageSquare, Calendar, Clock, MapPin, 
-  User, Phone, Mail, CheckCircle2, AlertCircle, 
-  Send, Bed, Check, ArrowRight
+  User, Phone, CheckCircle2, AlertCircle, 
+  Send, Bed, Check, Loader2
 } from 'lucide-react';
-import { Inquiry } from '../types';
+import { Inquiry, ChatMessage } from '../types';
+import { getMessagesForProperty } from '../services/messageService';
+import { isValidUuid } from '../services/mappers';
 
 interface Props {
   isOpen: boolean;
   inquiry: Inquiry | null;
   isHost?: boolean;
+  currentUserId?: string;
   onClose: () => void;
   onReply?: (inquiryId: string, replyText: string) => Promise<void> | void;
   onConfirmStay?: (inquiry: Inquiry) => void;
@@ -20,6 +23,7 @@ export const InquiryMessageModal: React.FC<Props> = ({
   isOpen,
   inquiry,
   isHost = false,
+  currentUserId,
   onClose,
   onReply,
   onConfirmStay,
@@ -28,6 +32,56 @@ export const InquiryMessageModal: React.FC<Props> = ({
   const [replyText, setReplyText] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [replySuccess, setReplySuccess] = useState(false);
+  const [replyError, setReplyError] = useState<string | null>(null);
+  const [threadMessages, setThreadMessages] = useState<ChatMessage[]>([]);
+  const [isLoadingMessages, setIsLoadingMessages] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen || !inquiry) {
+      setThreadMessages([]);
+      setReplyError(null);
+      return;
+    }
+
+    let isMounted = true;
+    const participantId = isValidUuid(currentUserId)
+      ? currentUserId
+      : isHost
+      ? inquiry.hostId
+      : inquiry.renterId;
+
+    if (!isValidUuid(inquiry.listingId)) {
+      setThreadMessages([]);
+      return;
+    }
+
+    setIsLoadingMessages(true);
+    getMessagesForProperty(inquiry.listingId, isValidUuid(participantId) ? participantId : undefined)
+      .then((msgs) => {
+        if (!isMounted) return;
+        // Narrow to conversation involving this renter/host when UUIDs are known
+        const filtered = msgs.filter((m) => {
+          if (isValidUuid(inquiry.renterId) && isValidUuid(inquiry.hostId)) {
+            return (
+              (m.senderId === inquiry.renterId && m.receiverId === inquiry.hostId) ||
+              (m.senderId === inquiry.hostId && m.receiverId === inquiry.renterId)
+            );
+          }
+          return true;
+        });
+        setThreadMessages(filtered);
+      })
+      .catch((err) => {
+        console.warn('Could not load conversation messages:', err);
+      })
+      .finally(() => {
+        if (isMounted) setIsLoadingMessages(false);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [isOpen, inquiry?.id, inquiry?.listingId, inquiry?.renterId, inquiry?.hostId, currentUserId, isHost]);
 
   if (!isOpen || !inquiry) return null;
 
@@ -35,18 +89,34 @@ export const InquiryMessageModal: React.FC<Props> = ({
   const isDeclined = inquiry.status === 'declined';
   const isCancelled = inquiry.status === 'cancelled_by_renter';
   const isViewing = inquiry.type === 'schedule_viewing';
+  const hasPhone = Boolean(inquiry.renterPhone && inquiry.renterPhone.trim());
+  const hasEmail = Boolean(inquiry.renterEmail && inquiry.renterEmail.trim());
 
   const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!replyText.trim() || !onReply) return;
+    const cleanText = replyText.trim();
+    if (!cleanText || !onReply) return;
     setIsSending(true);
+    setReplyError(null);
     try {
-      await onReply(inquiry.id, replyText.trim());
+      await onReply(inquiry.id, cleanText);
+      setThreadMessages((prev) => [
+        ...prev,
+        {
+          id: `local-${Date.now()}`,
+          senderId: currentUserId || inquiry.hostId,
+          receiverId: inquiry.renterId,
+          propertyId: inquiry.listingId,
+          content: cleanText,
+          isRead: false,
+          createdAt: new Date().toISOString(),
+        },
+      ]);
       setReplySuccess(true);
       setReplyText('');
       setTimeout(() => setReplySuccess(false), 3000);
-    } catch (err) {
-      console.error('Failed to send reply:', err);
+    } catch (err: any) {
+      setReplyError(err?.message || 'Could not send reply. Please check your connection and try again.');
     } finally {
       setIsSending(false);
     }
@@ -54,11 +124,11 @@ export const InquiryMessageModal: React.FC<Props> = ({
 
   return (
     <div 
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-200"
       onClick={onClose}
     >
       <div 
-        className="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl border border-[#CFDEEA] flex flex-col max-h-[92vh] animate-in zoom-in-95 duration-200"
+        className="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl border border-[#CFDEEA] flex flex-col max-h-[90dvh] animate-in zoom-in-95 duration-200 my-auto"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Top Header */}
@@ -124,7 +194,7 @@ export const InquiryMessageModal: React.FC<Props> = ({
                 </span>
               )}
 
-              {inquiry.hostReply && (
+              {(inquiry.hostReply || threadMessages.length > 0) && (
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
                   ✓ Replied
                 </span>
@@ -170,28 +240,32 @@ export const InquiryMessageModal: React.FC<Props> = ({
           {/* Renter Contact Info (If Host Viewing) */}
           {isHost && (
             <div className="flex items-center justify-between gap-3 p-3 bg-white rounded-2xl border border-slate-200 shadow-2xs">
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <div className="w-8 h-8 rounded-full bg-[#1B365D] text-white font-black text-xs flex items-center justify-center shrink-0">
                   {inquiry.renterName.charAt(0).toUpperCase()}
                 </div>
-                <div>
-                  <span className="font-bold text-[#1B365D] block">{inquiry.renterName}</span>
-                  <div className="flex items-center gap-2 text-[11px] text-[#4A6B82]">
-                    <span>{inquiry.renterPhone}</span>
-                    <span>·</span>
-                    <span>{inquiry.renterEmail}</span>
-                  </div>
+                <div className="min-w-0">
+                  <span className="font-bold text-[#1B365D] block truncate">{inquiry.renterName}</span>
+                  {(hasPhone || hasEmail) && (
+                    <div className="flex items-center gap-2 text-[11px] text-[#4A6B82] flex-wrap">
+                      {hasPhone && <span>{inquiry.renterPhone}</span>}
+                      {hasPhone && hasEmail && <span>·</span>}
+                      {hasEmail && <span className="truncate">{inquiry.renterEmail}</span>}
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <a
-                href={`tel:${inquiry.renterPhone}`}
-                className="py-1.5 px-3 bg-[#EAF2F8] hover:bg-[#CFDEEA] text-[#1B365D] rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer border border-[#CFDEEA]"
-                title="Call Renter"
-              >
-                <Phone className="w-3.5 h-3.5 text-[#4682B4]" />
-                <span className="hidden sm:inline">Call</span>
-              </a>
+              {hasPhone && (
+                <a
+                  href={`tel:${inquiry.renterPhone}`}
+                  className="py-1.5 px-3 bg-[#EAF2F8] hover:bg-[#CFDEEA] text-[#1B365D] rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer border border-[#CFDEEA] shrink-0"
+                  title="Call Renter"
+                >
+                  <Phone className="w-3.5 h-3.5 text-[#4682B4]" />
+                  <span className="hidden sm:inline">Call</span>
+                </a>
+              )}
             </div>
           )}
 
@@ -205,26 +279,77 @@ export const InquiryMessageModal: React.FC<Props> = ({
 
           {/* Message Thread */}
           <div className="space-y-3 pt-1">
-            <h4 className="text-[11px] font-extrabold uppercase tracking-wider text-[#4A6B82]">
-              Message Content
-            </h4>
-
-            {/* Tenant Message Bubble */}
-            <div className="p-4 bg-white rounded-2xl border border-[#CFDEEA] shadow-2xs space-y-2">
-              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
-                <span className="font-bold text-[#1B365D] flex items-center gap-1.5">
-                  <User className="w-3.5 h-3.5 text-[#4682B4]" />
-                  <span>{inquiry.renterName}</span>
+            <div className="flex items-center justify-between">
+              <h4 className="text-[11px] font-extrabold uppercase tracking-wider text-[#4A6B82]">
+                Message Thread
+              </h4>
+              {isLoadingMessages && (
+                <span className="inline-flex items-center gap-1 text-[10px] text-[#4A6B82]">
+                  <Loader2 className="w-3 h-3 animate-spin" /> Loading...
                 </span>
-                <span className="text-[10px] text-[#8C9E92]">Renter Message</span>
-              </div>
-              <p className="text-xs text-[#2A4736] leading-relaxed whitespace-pre-line font-medium">
-                "{inquiry.message}"
-              </p>
+              )}
             </div>
 
-            {/* Host Reply Bubble (If exists) */}
-            {inquiry.hostReply && (
+            {/* Tenant Initial Request Note */}
+            {inquiry.message && (
+              <div className="p-4 bg-white rounded-2xl border border-[#CFDEEA] shadow-2xs space-y-2">
+                <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                  <span className="font-bold text-[#1B365D] flex items-center gap-1.5">
+                    <User className="w-3.5 h-3.5 text-[#4682B4]" />
+                    <span>{inquiry.renterName}</span>
+                  </span>
+                  <span className="text-[10px] text-[#8C9E92]">Original Request</span>
+                </div>
+                <p className="text-xs text-[#2A4736] leading-relaxed whitespace-pre-line font-medium">
+                  "{inquiry.message}"
+                </p>
+              </div>
+            )}
+
+            {/* Real public.messages rows */}
+            {threadMessages.map((msg) => {
+              const isFromHost = isValidUuid(inquiry.hostId)
+                ? msg.senderId === inquiry.hostId
+                : currentUserId
+                ? (isHost ? msg.senderId === currentUserId : msg.senderId !== currentUserId)
+                : false;
+
+              return (
+                <div
+                  key={msg.id}
+                  className={`p-3.5 rounded-2xl border shadow-2xs space-y-1.5 ${
+                    isFromHost
+                      ? 'bg-[#EAF2F8] border-[#4682B4]/40 ml-4'
+                      : 'bg-white border-[#CFDEEA] mr-4'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-200/60 pb-1.5">
+                    <span className="font-bold text-[#1B365D] flex items-center gap-1.5">
+                      {isFromHost ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : (
+                        <User className="w-3.5 h-3.5 text-[#4682B4]" />
+                      )}
+                      <span>{isFromHost ? 'Host Response' : inquiry.renterName}</span>
+                    </span>
+                    <span className="text-[10px] text-[#4A6B82]">
+                      {new Date(msg.createdAt).toLocaleDateString(undefined, {
+                        month: 'short',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#1B365D] leading-relaxed whitespace-pre-line">
+                    {msg.content}
+                  </p>
+                </div>
+              );
+            })}
+
+            {/* Legacy cached hostReply fallback when no DB message rows loaded */}
+            {threadMessages.length === 0 && inquiry.hostReply && (
               <div className="p-4 bg-[#EAF2F8] rounded-2xl border border-[#4682B4]/40 shadow-2xs space-y-2 ml-4">
                 <div className="flex items-center justify-between gap-2 border-b border-[#CFDEEA] pb-2">
                   <span className="font-bold text-[#1B365D] flex items-center gap-1.5">
@@ -244,7 +369,7 @@ export const InquiryMessageModal: React.FC<Props> = ({
           {isHost && onReply && (
             <form onSubmit={handleSendReply} className="space-y-2 pt-2 border-t border-slate-100">
               <label className="block text-[11px] font-bold text-[#1B365D]">
-                {inquiry.hostReply ? 'Update or send another reply:' : `Reply to ${inquiry.renterName}:`}
+                {inquiry.hostReply || threadMessages.length > 0 ? 'Send another reply:' : `Reply to ${inquiry.renterName}:`}
               </label>
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
@@ -272,6 +397,12 @@ export const InquiryMessageModal: React.FC<Props> = ({
                 <p className="text-[11px] font-bold text-emerald-700 flex items-center gap-1">
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>Reply sent successfully!</span>
+                </p>
+              )}
+              {replyError && (
+                <p className="text-[11px] font-bold text-rose-700 flex items-center gap-1">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{replyError}</span>
                 </p>
               )}
             </form>

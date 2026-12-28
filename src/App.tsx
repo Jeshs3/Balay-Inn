@@ -25,11 +25,15 @@ import { AccessDenied } from './components/AccessDenied';
 import { RolePermissionsModal } from './components/RolePermissionsModal';
 import { RolePromptSplash } from './components/RolePromptSplash';
 import { LoggingOutModal } from './components/LoggingOutModal';
-import { ContactCompletionModal } from './components/ContactCompletionModal';
 import { PlatformSplashScreen } from './components/PlatformSplashScreen';
 import { ReportListingModal } from './components/ReportListingModal';
+import { HostMessagesPanel } from './components/HostMessagesPanel';
 import { AuthCallback } from './pages/AuthCallback';
-import { handlePostOAuthSync } from './services/userService';
+import { handlePostOAuthSync, signOutFromSupabase } from './services/userService';
+import { getNotificationsForUser } from './services/notificationService';
+import { getMessagesForUser } from './services/messageService';
+import { startPresenceTracking, stopPresenceTracking } from './services/presenceService';
+import { isValidUuid } from './services/mappers';
 
 // Views
 import { HomeView } from './views/HomeView';
@@ -50,20 +54,20 @@ const getRequestedTabFromUrl = (): TabKey | null => {
   try {
     // 1. Check window.location.hash (#host, #/host, etc.)
     const rawHash = window.location.hash.toLowerCase().replace(/^#[/]?/, '').split('?')[0].split('/')[0];
-    if (['home', 'library', 'saved', 'profile', 'host', 'admin'].includes(rawHash)) {
+    if (['home', 'library', 'saved', 'messages', 'profile', 'host', 'admin'].includes(rawHash)) {
       return rawHash as TabKey;
     }
 
     // 2. Check query params (?tab=host, ?view=admin, etc.)
     const searchParams = new URLSearchParams(window.location.search);
     const tabParam = searchParams.get('tab') || searchParams.get('view') || searchParams.get('route');
-    if (tabParam && ['home', 'library', 'saved', 'profile', 'host', 'admin'].includes(tabParam.toLowerCase())) {
+    if (tabParam && ['home', 'library', 'saved', 'messages', 'profile', 'host', 'admin'].includes(tabParam.toLowerCase())) {
       return tabParam.toLowerCase() as TabKey;
     }
 
     // 3. Check pathname (/host, /admin, etc.)
     const pathSegment = window.location.pathname.toLowerCase().replace(/^\//, '').split('/')[0];
-    if (['home', 'library', 'saved', 'profile', 'host', 'admin'].includes(pathSegment)) {
+    if (['home', 'library', 'saved', 'messages', 'profile', 'host', 'admin'].includes(pathSegment)) {
       return pathSegment as TabKey;
     }
   } catch (err) {
@@ -77,12 +81,14 @@ const updateBrowserUrl = (tab: TabKey) => {
   try {
     const url = new URL(window.location.href);
     if (tab === 'home') {
-      if (url.hash.includes('host') || url.hash.includes('admin') || url.hash.includes('home')) {
+      const cleanedHash = url.hash.toLowerCase().replace(/^#[/]?/, '').split('?')[0].split('/')[0];
+      if (['home', 'library', 'saved', 'messages', 'profile', 'host', 'admin'].includes(cleanedHash)) {
         url.hash = '';
       }
-      if (url.searchParams.has('tab') || url.searchParams.has('view')) {
+      if (url.searchParams.has('tab') || url.searchParams.has('view') || url.searchParams.has('route')) {
         url.searchParams.delete('tab');
         url.searchParams.delete('view');
+        url.searchParams.delete('route');
       }
     } else {
       url.hash = `#${tab}`;
@@ -106,7 +112,7 @@ export default function App() {
 
   const [currentUser, setCurrentUser] = useState<UserProfile>(() => storageService.getCurrentUser());
   const [activeTab, setActiveTab] = useState<TabKey>('home');
-  const [hostSubTab, setHostSubTab] = useState<'listings' | 'inquiries' | 'create'>('listings');
+  const [hostSubTab, setHostSubTab] = useState<'listings' | 'inquiries' | 'messages' | 'create'>('listings');
   const [editingHostListing, setEditingHostListing] = useState<BoardingHouseListing | null>(null);
   const [listings, setListings] = useState<BoardingHouseListing[]>([]);
   const [savedListingIds, setSavedListingIds] = useState<string[]>([]);
@@ -143,17 +149,69 @@ export default function App() {
   const [selectedListing, setSelectedListing] = useState<BoardingHouseListing | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authContextText, setAuthContextText] = useState('Sign in to sync saved places and manage room inquiries');
-  const [showContactCompletion, setShowContactCompletion] = useState(false);
-  const [oauthPendingUser, setOauthPendingUser] = useState<UserProfile | null>(null);
+  const [logoutNotice, setLogoutNotice] = useState<string | null>(null);
 
   // Renter Report Listing Modal State
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [reportingListing, setReportingListing] = useState<BoardingHouseListing | null>(null);
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
+  const [renterUnreadMessagesCount, setRenterUnreadMessagesCount] = useState(0);
+  const [focusNotificationsSignal, setFocusNotificationsSignal] = useState(0);
 
   const handleOpenReportListing = useCallback((listing?: BoardingHouseListing | null) => {
     setReportingListing(listing || null);
     setIsReportModalOpen(true);
   }, []);
+
+  useEffect(() => {
+    if (
+      (currentUser.role !== 'host' && currentUser.role !== 'renter') ||
+      !isValidUuid(currentUser.id)
+    ) {
+      setUnreadNotificationsCount(0);
+      return;
+    }
+    let cancelled = false;
+    getNotificationsForUser(currentUser.id, currentUser.role === 'host' ? 'host' : 'renter')
+      .then((notifs) => {
+        if (!cancelled) {
+          setUnreadNotificationsCount(notifs.filter((n) => !n.isRead).length);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser.id, currentUser.role, activeTab]);
+
+  useEffect(() => {
+    if (currentUser.role === 'guest' || !isValidUuid(currentUser.id)) {
+      stopPresenceTracking();
+      return;
+    }
+    const stop = startPresenceTracking(currentUser.id, currentUser.role);
+    return () => {
+      stop();
+    };
+  }, [currentUser.id, currentUser.role]);
+
+  useEffect(() => {
+    if (currentUser.role !== 'renter' || !isValidUuid(currentUser.id)) {
+      setRenterUnreadMessagesCount(0);
+      return;
+    }
+    let cancelled = false;
+    getMessagesForUser(currentUser.id)
+      .then((rows) => {
+        if (!cancelled) {
+          setRenterUnreadMessagesCount(rows.filter((m) => m.receiverId === currentUser.id && !m.isRead).length);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser.id, currentUser.role, activeTab]);
 
   // Refresh data from storage & sync Supabase
   const refreshData = useCallback(async () => {
@@ -168,40 +226,26 @@ export default function App() {
     setSavedListingIds(storageService.getSavedListingIds());
   }, []);
 
-  // Live Internet Scraper for active Visayas location
-  const scrapeListingsForLocation = useCallback(async (locationName: string, coords: Coordinates) => {
+  // Refresh live listings from the connected Supabase database for the active location
+  const scrapeListingsForLocation = useCallback(async (_locationName: string, _coords: Coordinates) => {
     setIsLoadingScrape(true);
     try {
-      const res = await fetch(
-        `/api/scrape-boarding-houses?location=${encodeURIComponent(locationName)}&lat=${coords.lat}&lng=${coords.lng}`
-      );
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.listings)) {
-          storageService.setLiveScrapedListings(data.listings);
-          const user = storageService.getCurrentUser();
-          setListings(storageService.getListings(user.role, user.id));
-        }
-      }
+      await refreshData();
     } catch (err) {
-      console.warn('Scraping error:', err);
+      console.warn('Supabase refresh error:', err);
     } finally {
       setIsLoadingScrape(false);
     }
-  }, []);
+  }, [refreshData]);
 
   useEffect(() => {
     // 1. Post-OAuth Sync (Google Sign-In callback)
     handlePostOAuthSync().then((oauthResult) => {
       if (oauthResult?.user) {
-        storageService.setCurrentUser(oauthResult.user);
+        storageService.setCurrentUser(oauthResult.user, true);
         setCurrentUser(oauthResult.user);
         sessionStorage.setItem('bh_role_selected_session', 'true');
         setShowRoleSplash(false);
-        if (oauthResult.needsContactNo) {
-          setOauthPendingUser(oauthResult.user);
-          setShowContactCompletion(true);
-        }
       }
     });
 
@@ -255,9 +299,20 @@ export default function App() {
       return 'home';
     }
 
-    // For Guest, 'profile' is removed per instruction: guest mode has no profile page
+    // For Guest, 'profile' and 'messages' require sign-in
     if (activeUser.role === 'guest' && targetTab === 'profile') {
       setShowRoleSplash(true);
+      setActiveTab('home');
+      updateBrowserUrl('home');
+      return 'home';
+    }
+    if (activeUser.role === 'guest' && targetTab === 'messages') {
+      setAuthContextText('Sign in as a renter to view and reply to host messages');
+      setShowAuthModal(true);
+      return activeTab;
+    }
+    if (activeUser.role === 'host' && targetTab === 'messages') {
+      setHostSubTab('messages');
       setActiveTab('home');
       updateBrowserUrl('home');
       return 'home';
@@ -311,8 +366,15 @@ export default function App() {
       }
 
       // If Guest enters #profile, guest mode has no profile page: normalize to home and show splash
-      if (currentUser.role === 'guest' && requestedTab === 'profile') {
+      if (currentUser.role === 'guest' && (requestedTab === 'profile' || requestedTab === 'messages')) {
         setShowRoleSplash(true);
+        setActiveTab('home');
+        updateBrowserUrl('home');
+        return;
+      }
+
+      if (currentUser.role === 'host' && requestedTab === 'messages') {
+        setHostSubTab('messages');
         setActiveTab('home');
         updateBrowserUrl('home');
         return;
@@ -370,9 +432,12 @@ export default function App() {
     setShowRoleSplash(false);
   };
 
-  // Direct Log Out action: Clears session and returns user to the splash screen
-  const handleDirectLogout = () => {
+  // Direct Log Out action: Clears Supabase Auth session, shows confirmation message, and returns to splash
+  const handleDirectLogout = async () => {
+    const previousName = currentUser.name;
     sessionStorage.removeItem('bh_role_selected_session');
+    sessionStorage.removeItem('bh_admin_auth');
+    await signOutFromSupabase();
     const guestUser = storageService.switchDemoRole('guest');
     setCurrentUser(guestUser);
     setListings(storageService.getListings('guest', guestUser.id));
@@ -380,6 +445,11 @@ export default function App() {
     setActiveTab('home');
     updateBrowserUrl('home');
     setLoggingOutTransition(null);
+    setLogoutNotice(
+      previousName && previousName !== 'Guest Explorer'
+        ? `You have been logged out of ${previousName}'s account.`
+        : 'You have been logged out successfully.'
+    );
     setShowRoleSplash(true);
   };
 
@@ -395,9 +465,9 @@ export default function App() {
     setShowRoleSplash(true);
   };
 
-  // Update profile revisions (name, phone, isPhoneVerified, character avatar)
-  const handleUpdateUser = (updated: UserProfile) => {
-    const saved = storageService.updateUserProfile(updated);
+  // Update profile revisions (name, phone, email verification, privacy prefs, avatar)
+  const handleUpdateUser = (updated: UserProfile, skipRemoteUpsert = false) => {
+    const saved = storageService.updateUserProfile(updated, skipRemoteUpsert);
     setCurrentUser(saved);
   };
 
@@ -452,7 +522,7 @@ export default function App() {
   };
 
   const handleAuthSuccess = (signedInUser: UserProfile) => {
-    storageService.setCurrentUser(signedInUser);
+    storageService.setCurrentUser(signedInUser, signedInUser.role === 'guest');
     setCurrentUser(signedInUser);
     setListings(storageService.getListings(signedInUser.role, signedInUser.id));
     setSavedListingIds(storageService.getSavedListingIds());
@@ -460,6 +530,10 @@ export default function App() {
       setForbiddenState(null);
     }
     sessionStorage.setItem('bh_role_selected_session', 'true');
+    sessionStorage.setItem('bh_platform_started', 'true');
+    if (signedInUser.role !== 'guest') {
+      setLogoutNotice(null);
+    }
     setShowRoleSplash(false);
     setActiveTab('home');
     updateBrowserUrl('home');
@@ -473,13 +547,16 @@ export default function App() {
   };
 
   const savedListings = listings.filter(l => savedListingIds.includes(l.id));
-  const hostListings = listings.filter(l => 
-    l.hostId === currentUser.id || 
-    (!l.isIllustrativeDemo && (currentUser.role === 'host' || currentUser.isHost))
+  const hostListings = listings.filter(
+    (l) =>
+      Boolean(currentUser.id) &&
+      (l.hostId === currentUser.id ||
+        l.ownerId === currentUser.id ||
+        l.posterId === currentUser.id)
   );
 
   return (
-    <div className="min-h-screen bg-slate-50/70 text-slate-900 flex flex-col font-sans selection:bg-sky-500/20 selection:text-slate-900">
+    <div className="min-h-screen bg-[#F6F9FB] text-[#1B365D] flex flex-col font-sans selection:bg-[#4682B4]/20 selection:text-[#1B365D]">
       
       {/* Anti-Scam Advisory Bar */}
       <ScamWarningBanner />
@@ -497,10 +574,30 @@ export default function App() {
         onUpdateUser={handleUpdateUser}
         onOpenScamGuide={() => {}}
         onOpenAdminPortal={() => navigateToTab('admin')}
+        unreadNotificationsCount={unreadNotificationsCount}
+        onOpenNotifications={() => {
+          navigateToTab('profile');
+          setFocusNotificationsSignal((prev) => prev + 1);
+        }}
       />
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 mb-24">
+        {logoutNotice && !showRoleSplash && (
+          <div
+            role="status"
+            className="mb-4 px-4 py-3 bg-[#EAF2F8] border border-[#CFDEEA] rounded-2xl text-xs font-semibold text-[#1B365D] flex items-center justify-between gap-3"
+          >
+            <span>{logoutNotice}</span>
+            <button
+              type="button"
+              onClick={() => setLogoutNotice(null)}
+              className="text-[#4A6B82] hover:text-[#1B365D] cursor-pointer text-xs font-bold"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
         
         {forbiddenState ? (
           <AccessDenied
@@ -577,12 +674,21 @@ export default function App() {
                     onDeleteProfile={handleDeleteProfile}
                     onUpdateUser={handleUpdateUser}
                     onOpenSavedTab={() => {}}
-                    onOpenHostDashboard={() => navigateToTab('home')}
+                    onOpenHostDashboard={() => {
+                      setHostSubTab('listings');
+                      navigateToTab('home');
+                    }}
+                    onOpenHostMessages={() => {
+                      setHostSubTab('messages');
+                      navigateToTab('home');
+                    }}
                     onOpenAdminPortal={() => navigateToTab('admin')}
                     onTriggerSignIn={() => {}}
                     onResetData={handleResetData}
                     onOpenRolePrompt={() => setShowRoleSplash(true)}
                     onRefresh={refreshData}
+                    onUnreadNotificationsChange={setUnreadNotificationsCount}
+                    focusNotificationsSignal={focusNotificationsSignal}
                   />
                 )}
               </>
@@ -614,7 +720,9 @@ export default function App() {
                     savedIds={savedListingIds}
                     currentLocationName={currentLocationName}
                     currentCoords={currentCoords}
+                    currentUserId={currentUser.id}
                     onOpenLocationModal={() => setIsLocationModalOpen(true)}
+                    onMapClick={handleMapClick}
                     onToggleSave={handleToggleSave}
                     onSelectListing={setSelectedListing}
                     onReportListing={handleOpenReportListing}
@@ -635,6 +743,19 @@ export default function App() {
                   />
                 )}
 
+                {activeTab === 'messages' && currentUser.role === 'renter' && (
+                  <div className="pt-1 pb-8">
+                    <HostMessagesPanel
+                      currentUser={currentUser}
+                      hostListings={listings}
+                      inquiries={storageService.getInquiriesForUser(currentUser.id, 'renter')}
+                      viewerRole="renter"
+                      onUnreadChange={setRenterUnreadMessagesCount}
+                      onOpenInquiries={() => navigateToTab('library')}
+                    />
+                  </div>
+                )}
+
                 {activeTab === 'profile' && (
                   <ProfileView
                     currentUser={currentUser}
@@ -644,8 +765,17 @@ export default function App() {
                     onDeleteProfile={handleDeleteProfile}
                     onUpdateUser={handleUpdateUser}
                     onOpenSavedTab={() => navigateToTab('saved')}
+                    onOpenRenterMessages={() => navigateToTab('messages')}
                     onOpenHostDashboard={() => {
-                      initiateRoleChangeWithLogout('host');
+                      const latest = storageService.getCurrentUser();
+                      if (latest.role === 'host') {
+                        setCurrentUser(latest);
+                        setListings(storageService.getListings('host', latest.id));
+                        setHostSubTab('listings');
+                        navigateToTab('home', latest);
+                      } else {
+                        initiateRoleChangeWithLogout('host');
+                      }
                     }}
                     onOpenAdminPortal={() => navigateToTab('admin')}
                     onTriggerSignIn={() => {
@@ -655,6 +785,8 @@ export default function App() {
                     onResetData={handleResetData}
                     onOpenRolePrompt={() => setShowRoleSplash(true)}
                     onRefresh={refreshData}
+                    onUnreadNotificationsChange={setUnreadNotificationsCount}
+                    focusNotificationsSignal={focusNotificationsSignal}
                   />
                 )}
               </>
@@ -671,6 +803,7 @@ export default function App() {
           navigateToTab(tab);
         }}
         savedCount={savedListingIds.length}
+        unreadMessagesCount={renterUnreadMessagesCount}
         userRole={currentUser.role}
         isHost={currentUser.role === 'host'}
       />
@@ -703,19 +836,6 @@ export default function App() {
         actionContextText={authContextText}
       />
 
-      {/* Third-Party Profile Contact Number Completion Step */}
-      <ContactCompletionModal
-        isOpen={showContactCompletion}
-        user={oauthPendingUser || currentUser}
-        onComplete={(updatedUser) => {
-          setShowContactCompletion(false);
-          setOauthPendingUser(null);
-          setCurrentUser(updatedUser);
-          refreshData();
-        }}
-        onClose={() => setShowContactCompletion(false)}
-      />
-
       {/* RBAC Policy Modal */}
       <RolePermissionsModal
         isOpen={isRbacModalOpen}
@@ -735,6 +855,7 @@ export default function App() {
         }}
         onClose={() => setShowRoleSplash(false)}
         canDismiss={!!sessionStorage.getItem('bh_role_selected_session')}
+        noticeMessage={logoutNotice}
       />
 
       {/* Balay-Inn Platform Overview Splash Screen (Triggered by Clicking Logo) */}

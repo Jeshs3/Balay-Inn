@@ -1,12 +1,17 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Building, ShieldCheck, Bed, Calendar, MapPin, 
   Sparkles, CheckCircle2, ArrowRight, User, 
   Lock, Eye, ChevronRight, Phone, HeartHandshake,
-  Search, AlertCircle, Flag, Info
+  Search, AlertCircle, Flag, Info, Download, Android, Smartphone, X, Copy
 } from 'lucide-react';
 import { BoardingHouseListing } from '../types';
 import { BalayInnLogo } from './icons/BalayInnLogo';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+}
 
 interface Props {
   isOpen: boolean;
@@ -36,10 +41,89 @@ export const PlatformSplashScreen: React.FC<Props> = ({
   const [selectedProvince, setSelectedProvince] = useState<string>('all');
   const [selectedBudgetFilter, setSelectedBudgetFilter] = useState<string | null>(null);
 
-  // Filter listings for public catalog preview (Only approved, no private drafts)
+  // Default GitHub Release URL for the signed Android APK
+  const DEFAULT_APK_DOWNLOAD_URL =
+    'https://github.com/Jeshs3/Balay-Inn/releases/download/balayinn.v1.1/Balay-Inn.apk';
+
+  // Floating APK / Mobile App Download State
+  const [isApkCardMinimized, setIsApkCardMinimized] = useState(false);
+  const [showApkModal, setShowApkModal] = useState(false);
+  const [apkDownloadUrl, setApkDownloadUrl] = useState<string | null>(() => {
+    const envUrl = (import.meta as any).env?.VITE_APK_DOWNLOAD_URL;
+    return typeof envUrl === 'string' && envUrl.trim() ? envUrl.trim() : DEFAULT_APK_DOWNLOAD_URL;
+  });
+  const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [installSuccess, setInstallSuccess] = useState(false);
+  const [copiedAppLink, setCopiedAppLink] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const handleBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstall);
+
+    // Check if a hosted APK binary exists on the server if no env URL is set
+    if (!apkDownloadUrl) {
+      fetch('/api/mobile-apk-status')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.available && data?.downloadUrl) {
+            setApkDownloadUrl(data.downloadUrl);
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
+    };
+  }, [isOpen, apkDownloadUrl]);
+
+  const handleTriggerApkDownload = () => {
+    if (apkDownloadUrl) {
+      const link = document.createElement('a');
+      link.href = apkDownloadUrl;
+      link.download = 'Balay-Inn.apk';
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+    setShowApkModal(true);
+  };
+
+  const handleTriggerNativeInstall = async () => {
+    if (!deferredInstallPrompt) return;
+    try {
+      await deferredInstallPrompt.prompt();
+      const choice = await deferredInstallPrompt.userChoice;
+      if (choice.outcome === 'accepted') {
+        setInstallSuccess(true);
+        setDeferredInstallPrompt(null);
+      }
+    } catch (err) {
+      console.warn('Install prompt dismissed or unavailable:', err);
+    }
+  };
+
+  const handleCopyMobileLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.origin);
+      setCopiedAppLink(true);
+      setTimeout(() => setCopiedAppLink(false), 2500);
+    } catch {
+      // Clipboard fallback ignored
+    }
+  };
+
+  // Filter listings for public catalog preview (Only approved, no drafts/suspended/archived)
   const publicListings = useMemo(() => {
     return listings.filter(item => {
-      if (item.status === 'unverified' || item.status === 'pending_verification') return false;
+      if (item.status !== 'approved') return false;
 
       // Text search
       if (searchQuery.trim()) {
@@ -389,7 +473,7 @@ export const PlatformSplashScreen: React.FC<Props> = ({
                   className="w-full sm:w-auto px-6 py-3.5 bg-white/95 hover:bg-white text-[#1B365D] font-extrabold text-sm rounded-2xl shadow-md border border-white/40 transition-all flex items-center justify-center gap-2 cursor-pointer hover:scale-102"
                 >
                   <Eye className="w-4 h-4 text-[#4682B4]" />
-                  <span>Browse Boarding Houses ({listings.length})</span>
+                  <span>Browse Boarding Houses ({publicListings.length})</span>
                 </button>
               </div>
             </div>
@@ -476,9 +560,201 @@ export const PlatformSplashScreen: React.FC<Props> = ({
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-white/20 bg-slate-900/90 py-5 px-4 text-center text-xs text-slate-300">
+      <footer className="border-t border-white/20 bg-slate-900/90 pt-5 pb-28 sm:pb-24 px-4 text-center text-xs text-slate-300">
         <p>© {new Date().getFullYear()} Balay-Inn · Official Boarding House Platform for Visayas. All rights reserved.</p>
       </footer>
+
+      {/* Floating Mobile Version / APK Download Section */}
+      {isApkCardMinimized ? (
+        <button
+          type="button"
+          onClick={() => setIsApkCardMinimized(false)}
+          className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-30 py-2.5 px-4 bg-[#1B365D] hover:bg-[#4682B4] text-white border border-white/25 rounded-xl shadow-2xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap min-h-[40px]"
+          aria-label="Open mobile version download options"
+        >
+          <Smartphone className="w-4 h-4 text-sky-300" />
+          <span>Download Mobile App</span>
+        </button>
+      ) : (
+        <aside
+          aria-label="Download mobile version of Balay-Inn"
+          className="fixed bottom-3 left-3 right-3 sm:left-auto sm:bottom-6 sm:right-6 z-30 sm:w-[390px] bg-white/95 backdrop-blur-md border border-[#CFDEEA] rounded-2xl shadow-2xl p-3.5 sm:p-4 animate-in fade-in slide-in-from-bottom-4 duration-200"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <BalayInnLogo size={42} className="rounded-xl shadow-xs shrink-0" />
+              <div className="min-w-0">
+                <h4 className="font-bold text-[13px] sm:text-sm text-[#1B365D] leading-snug font-poppins">
+                  Download mobile version of Balay-Inn
+                </h4>
+                <p className="text-[11px] text-[#4A6B82] mt-0.5 truncate">
+                  Android APK · Fast access &amp; saved rooms
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsApkCardMinimized(true)}
+              className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer shrink-0 min-w-[32px] min-h-[32px] flex items-center justify-center"
+              title="Minimize"
+              aria-label="Minimize mobile download banner"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleTriggerApkDownload}
+              className="flex-1 py-2 px-4 bg-[#1B365D] hover:bg-[#4682B4] active:bg-[#132846] text-white font-bold text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap min-h-[40px] shadow-xs"
+            >
+              <Download className="w-4 h-4" />
+              <span>Download APK</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowApkModal(true)}
+              className="py-2 px-3.5 bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#1B365D] border border-[#CFDEEA] font-semibold text-xs rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 min-h-[40px]"
+            >
+              Install Guide
+            </button>
+          </div>
+        </aside>
+      )}
+
+      {/* Mobile Version & APK Install Modal */}
+      {showApkModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-150"
+          onClick={() => setShowApkModal(false)}
+        >
+          <div
+            className="w-full max-w-md max-h-[90dvh] my-auto flex flex-col bg-white rounded-3xl border border-[#CFDEEA] shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="p-4 sm:p-5 bg-[#F6F9FB] border-b border-slate-100 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-3">
+                <BalayInnLogo size={38} className="rounded-xl shadow-xs" />
+                <div>
+                  <h3 className="font-extrabold text-sm sm:text-base text-[#1B365D] font-poppins">
+                    Download Mobile Version
+                  </h3>
+                  <p className="text-[11px] text-[#4A6B82]">
+                    Balay-Inn for Android &amp; Mobile Browsers
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowApkModal(false)}
+                className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-xl transition-colors cursor-pointer"
+                aria-label="Close modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-4 sm:p-6 flex-1 min-h-0 overflow-y-auto space-y-5 text-xs">
+              {installSuccess && (
+                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 font-semibold flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>Balay-Inn has been added to your device home screen!</span>
+                </div>
+              )}
+
+              {/* Section 1: Android APK */}
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-2 text-[#1B365D] font-bold">
+                  <Android className="w-4 h-4 text-emerald-600" />
+                  <span>Android APK Package</span>
+                </div>
+
+                {apkDownloadUrl ? (
+                  <div className="space-y-2.5">
+                    <p className="text-[#4A6B82] leading-relaxed">
+                      Your download for <strong className="text-[#1B365D]">Balay-Inn.apk (v1.1)</strong> is ready. Once downloaded, open the file on your Android phone and allow installation if prompted.
+                    </p>
+                    <a
+                      href={apkDownloadUrl}
+                      download="Balay-Inn.apk"
+                      rel="noopener noreferrer"
+                      className="w-full py-2.5 px-4 bg-[#1B365D] hover:bg-[#4682B4] text-white font-bold text-xs rounded-xl transition-colors flex items-center justify-center gap-2 min-h-[40px]"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>Download Balay-Inn.apk (v1.1)</span>
+                    </a>
+                  </div>
+                ) : (
+                  <div className="p-3.5 bg-[#F6F9FB] border border-[#CFDEEA] rounded-2xl space-y-2 text-[#4A6B82]">
+                    <p className="leading-relaxed">
+                      The standalone signed <strong className="text-[#1B365D]">.apk</strong> installer is not yet attached to this build. You can install the full mobile app version directly from your phone browser below with the same icon and instant access.
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Section 2: Direct Browser Mobile Install */}
+              <div className="space-y-2.5 pt-3 border-t border-slate-100">
+                <div className="flex items-center gap-2 text-[#1B365D] font-bold">
+                  <Smartphone className="w-4 h-4 text-[#4682B4]" />
+                  <span>Install Directly on Phone</span>
+                </div>
+
+                {deferredInstallPrompt ? (
+                  <button
+                    type="button"
+                    onClick={handleTriggerNativeInstall}
+                    className="w-full py-2.5 px-4 bg-[#4682B4] hover:bg-[#1B365D] text-white font-bold text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-2 min-h-[40px]"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Install Balay-Inn Mobile App</span>
+                  </button>
+                ) : (
+                  <ol className="space-y-1.5 text-[#4A6B82] list-decimal list-inside leading-relaxed">
+                    <li>Open this page in <strong className="text-[#1B365D]">Chrome (Android)</strong> or <strong className="text-[#1B365D]">Safari (iPhone)</strong>.</li>
+                    <li>Tap the browser menu (<strong className="text-[#1B365D]">⋮</strong> on Android or <strong className="text-[#1B365D]">Share</strong> on iOS).</li>
+                    <li>Select <strong className="text-[#1B365D]">Install app</strong> or <strong className="text-[#1B365D]">Add to Home screen</strong>.</li>
+                  </ol>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleCopyMobileLink}
+                  className="w-full py-2 px-4 bg-white hover:bg-[#F6F9FB] text-[#1B365D] border border-[#CFDEEA] font-semibold text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-2 min-h-[40px]"
+                >
+                  {copiedAppLink ? (
+                    <>
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                      <span>Link Copied for Phone</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-4 h-4 text-[#4682B4]" />
+                      <span>Copy Link to Open on Phone</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="px-4 py-3 bg-[#F6F9FB] border-t border-slate-100 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowApkModal(false)}
+                className="py-2 px-4 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-xs rounded-xl transition-colors cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

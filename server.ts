@@ -1,10 +1,84 @@
 import express, { Request, Response } from 'express';
+import dns from 'dns/promises';
+import net from 'net';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const MAX_REMOTE_IMAGE_BYTES = 10 * 1024 * 1024;
+
+function isPrivateOrDisallowedIp(ip: string): boolean {
+  const normalized = ip.toLowerCase().trim();
+  if (normalized.startsWith('::ffff:')) {
+    return isPrivateOrDisallowedIp(normalized.slice(7));
+  }
+  const version = net.isIP(normalized);
+  if (version === 4) {
+    const parts = normalized.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (version === 6) {
+    if (normalized === '::' || normalized === '::1') return true;
+    if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true;
+    if (normalized.startsWith('fe8') || normalized.startsWith('fe9') || normalized.startsWith('fea') || normalized.startsWith('feb')) return true;
+    if (normalized.startsWith('ff')) return true;
+    return false;
+  }
+  return true;
+}
+
+async function validatePublicImageUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Invalid image URL.');
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Only HTTP and HTTPS image URLs are allowed.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Image URLs with embedded credentials are not allowed.');
+  }
+
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !hostname ||
+    hostname === 'localhost' ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal') ||
+    hostname.endsWith('.localhost')
+  ) {
+    throw new Error('Local or internal hostnames are not allowed.');
+  }
+
+  if (net.isIP(hostname)) {
+    if (isPrivateOrDisallowedIp(hostname)) {
+      throw new Error('Private or restricted IP addresses are not allowed.');
+    }
+    return parsed;
+  }
+
+  const records = await dns.lookup(hostname, { all: true });
+  if (!records.length || records.some((r) => isPrivateOrDisallowedIp(r.address))) {
+    throw new Error('Image host resolves to a restricted address.');
+  }
+
+  return parsed;
+}
 
 async function startServer() {
   const app = express();
@@ -53,18 +127,80 @@ async function startServer() {
       let cleanBase64 = imageBase64;
       let detectedMime = mimeType;
 
-      // If an HTTP/HTTPS URL was supplied, fetch the image and convert to base64
+      // If an HTTP/HTTPS URL was supplied, validate it strictly before fetching
       if (typeof imageBase64 === 'string' && (imageBase64.startsWith('http://') || imageBase64.startsWith('https://'))) {
+        let safeUrl: URL;
         try {
-          const imgFetch = await fetch(imageBase64, { signal: AbortSignal.timeout(5000) });
-          if (imgFetch.ok) {
-            const buffer = await imgFetch.arrayBuffer();
-            cleanBase64 = Buffer.from(buffer).toString('base64');
-            const contentType = imgFetch.headers.get('content-type');
-            if (contentType) detectedMime = contentType.split(';')[0];
+          safeUrl = await validatePublicImageUrl(imageBase64);
+        } catch (urlErr: any) {
+          return res.status(400).json({
+            isValidPropertyImage: false,
+            confidence: 0,
+            detectedCategory: 'invalid_url',
+            detectedItems: [],
+            reason: urlErr?.message || 'Remote image URL is not allowed.',
+          });
+        }
+
+        try {
+          const imgFetch = await fetch(safeUrl.toString(), {
+            signal: AbortSignal.timeout(5000),
+            redirect: 'error',
+          });
+          if (!imgFetch.ok) {
+            return res.status(400).json({
+              isValidPropertyImage: false,
+              confidence: 0,
+              detectedCategory: 'fetch_failed',
+              detectedItems: [],
+              reason: 'Could not download the remote image URL for verification.',
+            });
           }
+
+          const contentType = (imgFetch.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+          if (!contentType.startsWith('image/')) {
+            return res.status(400).json({
+              isValidPropertyImage: false,
+              confidence: 0,
+              detectedCategory: 'invalid_content',
+              detectedItems: [],
+              reason: 'The supplied URL did not return a valid image file.',
+            });
+          }
+
+          const contentLengthHeader = imgFetch.headers.get('content-length');
+          if (contentLengthHeader && Number(contentLengthHeader) > MAX_REMOTE_IMAGE_BYTES) {
+            return res.status(413).json({
+              isValidPropertyImage: false,
+              confidence: 0,
+              detectedCategory: 'too_large',
+              detectedItems: [],
+              reason: 'Remote image exceeds the 10MB verification limit.',
+            });
+          }
+
+          const buffer = await imgFetch.arrayBuffer();
+          if (buffer.byteLength > MAX_REMOTE_IMAGE_BYTES) {
+            return res.status(413).json({
+              isValidPropertyImage: false,
+              confidence: 0,
+              detectedCategory: 'too_large',
+              detectedItems: [],
+              reason: 'Remote image exceeds the 10MB verification limit.',
+            });
+          }
+
+          cleanBase64 = Buffer.from(buffer).toString('base64');
+          detectedMime = contentType;
         } catch (fetchErr) {
           console.warn('Could not fetch remote image URL for AI verification:', fetchErr);
+          return res.status(400).json({
+            isValidPropertyImage: false,
+            confidence: 0,
+            detectedCategory: 'fetch_failed',
+            detectedItems: [],
+            reason: 'Unable to retrieve image from the provided URL.',
+          });
         }
       } else if (typeof imageBase64 === 'string' && imageBase64.includes(';base64,')) {
         // Extract raw base64 data if it contains a data URL prefix
@@ -189,6 +325,23 @@ You MUST respond strictly with a valid JSON object matching this schema:
       service: 'Balay-Inn Backend & AI Vision Integration',
       aiVisionAvailable: !!geminiApiKey,
       time: new Date().toISOString(),
+    });
+  });
+
+  // Check if a hosted Android APK file exists in public/ or public/downloads/, else fall back to env/GitHub Release URL
+  app.get('/api/mobile-apk-status', (_req: Request, res: Response) => {
+    const candidates = [
+      { disk: path.join(__dirname, 'public', 'balay-inn.apk'), url: '/balay-inn.apk' },
+      { disk: path.join(__dirname, 'public', 'downloads', 'balay-inn.apk'), url: '/downloads/balay-inn.apk' },
+    ];
+    const match = candidates.find((c) => fs.existsSync(c.disk));
+    const fallbackUrl =
+      (process.env.VITE_APK_DOWNLOAD_URL && process.env.VITE_APK_DOWNLOAD_URL.trim()) ||
+      'https://github.com/Jeshs3/Balay-Inn/releases/download/balayinn.v1.1/Balay-Inn.apk';
+    res.json({
+      available: true,
+      downloadUrl: match ? match.url : fallbackUrl,
+      fileName: 'Balay-Inn.apk',
     });
   });
 

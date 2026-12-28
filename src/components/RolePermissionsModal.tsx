@@ -77,8 +77,8 @@ export const RolePermissionsModal: React.FC<Props> = ({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs">
-      <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] shadow-2xl border border-[#CFDEEA] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[90dvh] shadow-2xl border border-[#CFDEEA] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200 my-auto">
         
         {/* Header */}
         <div className="px-5 py-4 border-b border-[#EAF2F8] flex items-center justify-between bg-white shrink-0">
@@ -91,7 +91,7 @@ export const RolePermissionsModal: React.FC<Props> = ({
                 Role-Based Access Control (RBAC)
               </h2>
               <p className="text-xs text-[#4A6B82]">
-                Strict permission boundaries enforced across BH Finder
+                Strict permission boundaries enforced across Balay-Inn
               </p>
             </div>
           </div>

@@ -1,61 +1,33 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  X, Check, ShieldCheck, Phone, User, Sparkles, 
-  CheckCircle2, AlertCircle, Copy, ArrowRight, RefreshCw, Smartphone
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  X, Check, ShieldCheck, Phone, User, Mail, Camera,
+  CheckCircle2, AlertCircle, RefreshCw, Loader2
 } from 'lucide-react';
 import { UserProfile } from '../types';
-import { CHARACTER_AVATARS, CharacterAvatarInfo } from '../utils/characterAvatars';
+import { CHARACTER_AVATARS, CharacterAvatarInfo, getAvatarUrl, isCustomPhotoUrl } from '../utils/characterAvatars';
+import { uploadAvatarPhoto } from '../services/storageService';
+import {
+  sendEmailVerificationCode,
+  verifyEmailOtpCode,
+  updateLiveUserProfileInSupabase,
+} from '../services/emailVerificationService';
 
 interface Props {
   isOpen: boolean;
   currentUser: UserProfile;
   onClose: () => void;
-  onSave: (updatedData: {
-    name: string;
-    phone: string;
-    isPhoneVerified: boolean;
-    avatar: string;
-    characterId: string;
-  }) => void;
-}
-
-// Helper to identify Philippine Telco Provider from prefix (Anti-scammer check)
-function getPhilippineTelcoProvider(rawPhone: string): { provider: string; color: string } | null {
-  const digits = rawPhone.replace(/\D/g, '');
-  let prefix = '';
-  if (digits.startsWith('639') && digits.length >= 5) {
-    prefix = '09' + digits.substring(3, 5);
-  } else if (digits.startsWith('09') && digits.length >= 4) {
-    prefix = digits.substring(0, 4);
-  }
-
-  if (!prefix) return null;
-
-  // Globe & TM prefixes
-  const globePrefixes = [
-    '0905', '0906', '0915', '0916', '0917', '0926', '0927', '0935', '0936', '0937', 
-    '0945', '0953', '0954', '0955', '0956', '0965', '0966', '0967', '0975', '0977', '0978', '0979', '0995', '0996', '0997'
-  ];
-  // Smart, TNT & Sun prefixes
-  const smartPrefixes = [
-    '0907', '0908', '0909', '0910', '0911', '0912', '0918', '0919', '0920', '0921', 
-    '0928', '0929', '0930', '0938', '0939', '0946', '0947', '0948', '0949', '0950', 
-    '0951', '0961', '0963', '0968', '0969', '0970', '0981', '0985', '0989', '0992', '0998', '0999'
-  ];
-  // DITO prefixes
-  const ditoPrefixes = ['0991', '0992', '0993', '0994'];
-
-  if (globePrefixes.includes(prefix)) {
-    return { provider: 'Globe / TM Network', color: 'bg-blue-50 text-blue-800 border-blue-200' };
-  }
-  if (smartPrefixes.includes(prefix)) {
-    return { provider: 'Smart / TNT Network', color: 'bg-emerald-50 text-emerald-800 border-emerald-200' };
-  }
-  if (ditoPrefixes.includes(prefix)) {
-    return { provider: 'DITO Telecommunity', color: 'bg-red-50 text-red-800 border-red-200' };
-  }
-
-  return { provider: 'PH Mobile Network', color: 'bg-slate-50 text-slate-700 border-slate-200' };
+  onSave: (
+    updatedData: {
+      name: string;
+      phone: string;
+      isEmailVerified: boolean;
+      emailVerifiedAt?: string;
+      avatar: string;
+      characterId: string;
+      privacyPreferences?: UserProfile['privacyPreferences'];
+    },
+    skipRemoteUpsert?: boolean
+  ) => void;
 }
 
 export const EditProfileModal: React.FC<Props> = ({
@@ -64,173 +36,307 @@ export const EditProfileModal: React.FC<Props> = ({
   onClose,
   onSave,
 }) => {
-  // Real-time synchronization with current user info
   const [name, setName] = useState(currentUser.name || '');
   const [phone, setPhone] = useState(currentUser.phone || '');
-  const [isPhoneVerified, setIsPhoneVerified] = useState(Boolean(currentUser.isPhoneVerified));
-  const [selectedCharacterId, setSelectedCharacterId] = useState(
-    currentUser.characterId || 'student-maria'
+  const [isEmailVerified, setIsEmailVerified] = useState(Boolean(currentUser.isEmailVerified));
+  const [emailVerifiedAt, setEmailVerifiedAt] = useState<string | undefined>(currentUser.emailVerifiedAt);
+  const [sharePhoneWithHost, setSharePhoneWithHost] = useState(
+    Boolean(currentUser.privacyPreferences?.sharePhoneWithHost)
   );
+  const [emailNotifications, setEmailNotifications] = useState(
+    currentUser.privacyPreferences?.email_notifications !== false
+  );
+  const [selectedCharacterId, setSelectedCharacterId] = useState(
+    currentUser.characterId || (currentUser.role === 'host' ? 'host-carlos' : 'student-maria')
+  );
+  const [customAvatarUrl, setCustomAvatarUrl] = useState<string | null>(
+    isCustomPhotoUrl(currentUser.avatar) ? currentUser.avatar! : null
+  );
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [avatarError, setAvatarError] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Sync state whenever modal opens or currentUser updates
+  // Email verification flow states
+  const [verifyingEmail, setVerifyingEmail] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [verifyError, setVerifyError] = useState('');
+  const [verifySuccess, setVerifySuccess] = useState('');
+  const [sendingCode, setSendingCode] = useState(false);
+  const [confirmingCode, setConfirmingCode] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
+
+  // Form save states
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+
   useEffect(() => {
     if (isOpen) {
       setName(currentUser.name || '');
       setPhone(currentUser.phone || '');
-      setIsPhoneVerified(Boolean(currentUser.isPhoneVerified));
-      setSelectedCharacterId(currentUser.characterId || 'student-maria');
-      setVerifyingPhone(false);
+      setIsEmailVerified(Boolean(currentUser.isEmailVerified));
+      setEmailVerifiedAt(currentUser.emailVerifiedAt);
+      setSharePhoneWithHost(Boolean(currentUser.privacyPreferences?.sharePhoneWithHost));
+      setEmailNotifications(currentUser.privacyPreferences?.email_notifications !== false);
+      setSelectedCharacterId(
+        currentUser.characterId || (currentUser.role === 'host' ? 'host-carlos' : 'student-maria')
+      );
+      setCustomAvatarUrl(isCustomPhotoUrl(currentUser.avatar) ? currentUser.avatar! : null);
+      setUploadingAvatar(false);
+      setAvatarError('');
+      setVerifyingEmail(false);
       setOtpCode('');
-      setOtpError('');
+      setVerifyError('');
+      setVerifySuccess('');
+      setSendingCode(false);
+      setConfirmingCode(false);
+      setResendCooldown(0);
+      setSaving(false);
+      setSaveError('');
     }
   }, [isOpen, currentUser]);
 
-  // Simulated SMS OTP verification states
-  const [verifyingPhone, setVerifyingPhone] = useState(false);
-  const [generatedOtp, setGeneratedOtp] = useState('');
-  const [otpCode, setOtpCode] = useState('');
-  const [otpError, setOtpError] = useState('');
-  const [copiedOtp, setCopiedOtp] = useState(false);
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [resendCooldown]);
 
   if (!isOpen) return null;
 
-  const currentCharacter = CHARACTER_AVATARS.find(c => c.id === selectedCharacterId) || CHARACTER_AVATARS[0];
-  const telcoInfo = getPhilippineTelcoProvider(phone);
+  const currentCharacter =
+    CHARACTER_AVATARS.find((c) => c.id === selectedCharacterId) || CHARACTER_AVATARS[0];
+  const effectiveAvatar = customAvatarUrl || currentCharacter.svgDataUri;
 
-  const handleStartVerify = () => {
-    const digits = phone.replace(/\D/g, '');
-    if (digits.length < 10) {
-      setOtpError('Please enter a valid 11-digit Philippine mobile number (e.g. 0917 123 4567).');
+  const handleAvatarFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+
+    if (!file.type.startsWith('image/')) {
+      setAvatarError('Please select a valid image file (JPG, PNG, or WebP).');
       return;
     }
-    setOtpError('');
-    // Generate realistic 6-digit verification code
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
-    setGeneratedOtp(code);
+
+    setAvatarError('');
+    setUploadingAvatar(true);
+    try {
+      const publicUrl = await uploadAvatarPhoto(file, currentUser.id);
+      setCustomAvatarUrl(publicUrl);
+    } catch (err: any) {
+      setAvatarError(err?.message || 'Could not upload profile photo. Please try again.');
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
+  const handleSendEmailCode = async () => {
+    if (!currentUser.email) {
+      setVerifyError('No email address is linked to this account.');
+      return;
+    }
+
+    setVerifyError('');
+    setVerifySuccess('');
+    setSendingCode(true);
+
+    const res = await sendEmailVerificationCode(currentUser.email);
+    setSendingCode(false);
+
+    if (!res.success) {
+      setVerifyError(res.error || 'Unable to send verification email right now.');
+      return;
+    }
+
+    setVerifyingEmail(true);
     setOtpCode('');
-    setVerifyingPhone(true);
+    setResendCooldown(60);
+    setVerifySuccess(
+      `Verification email sent to ${currentUser.email}. Enter the code from your inbox or click the confirmation link.`
+    );
   };
 
-  const handleConfirmOtp = () => {
-    if (!otpCode || otpCode.trim().length < 6) {
-      setOtpError('Please enter the 6-digit code sent to your mobile phone.');
+  const handleConfirmEmailCode = async () => {
+    const cleanCode = otpCode.replace(/\D/g, '');
+    if (cleanCode.length < 6) {
+      setVerifyError('Please enter the verification code from your email.');
       return;
     }
-    if (otpCode.trim() !== generatedOtp && otpCode.trim() !== '123456') {
-      setOtpError('Incorrect verification code. Please check the SMS code and try again.');
+
+    setVerifyError('');
+    setVerifySuccess('');
+    setConfirmingCode(true);
+
+    const res = await verifyEmailOtpCode(currentUser.email, cleanCode);
+    setConfirmingCode(false);
+
+    if (!res.success) {
+      setVerifyError(res.error || 'Invalid or expired code. Please try again.');
       return;
     }
-    // Successfully verified!
-    setIsPhoneVerified(true);
-    setVerifyingPhone(false);
-    setOtpError('');
+
+    setIsEmailVerified(true);
+    setEmailVerifiedAt(res.user?.emailVerifiedAt || new Date().toISOString());
+    setVerifyingEmail(false);
+    setOtpCode('');
+    setVerifySuccess('Your email address has been verified.');
   };
 
-  const handleAutoFillCode = () => {
-    setOtpCode(generatedOtp);
-    setCopiedOtp(true);
-    setTimeout(() => setCopiedOtp(false), 2000);
-  };
-
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    const cleanName = name.trim();
+    if (!cleanName) {
+      setSaveError('Display name is required.');
+      return;
+    }
 
-    onSave({
-      name: name.trim(),
-      phone: phone.trim(),
-      isPhoneVerified,
-      avatar: currentCharacter.svgDataUri,
-      characterId: currentCharacter.id,
+    setSaving(true);
+    setSaveError('');
+
+    const updatedPrefs: UserProfile['privacyPreferences'] = {
+      ...currentUser.privacyPreferences,
+      sharePhoneWithHost,
+      email_notifications: emailNotifications,
+    };
+
+    const res = await updateLiveUserProfileInSupabase(currentUser.id, {
+      full_name: cleanName,
+      phone_no: phone.trim() || null,
+      avatar: effectiveAvatar,
+      privacy_preferences: updatedPrefs,
     });
+
+    setSaving(false);
+
+    if (!res.success || !res.user) {
+      setSaveError(res.error || 'Could not save your profile changes to Supabase.');
+      return;
+    }
+
+    onSave(
+      {
+        name: res.user.name,
+        phone: res.user.phone || '',
+        isEmailVerified: Boolean(res.user.isEmailVerified || isEmailVerified),
+        emailVerifiedAt: res.user.emailVerifiedAt || emailVerifiedAt,
+        avatar: res.user.avatar || effectiveAvatar,
+        characterId: currentCharacter.id,
+        privacyPreferences: res.user.privacyPreferences,
+      },
+      true
+    );
     onClose();
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl border border-[#CFDEEA] animate-in zoom-in-95 duration-200">
-        
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-200">
+      <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-[#CFDEEA] animate-in zoom-in-95 duration-200 my-auto">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-[#EAF2F8] flex items-center justify-between bg-[#F6F9FB]">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-[#EAF2F8] text-[#4682B4] flex items-center justify-center">
-              <User className="w-4 h-4" />
+        <div className="px-6 py-4 border-b border-[#EAF2F8] flex items-center justify-between bg-[#F6F9FB] shrink-0">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-[#EAF2F8] text-[#1B365D] flex items-center justify-center">
+              <User className="w-4 h-4 text-[#4682B4]" />
             </div>
             <div>
-              <h2 className="text-base font-extrabold text-[#1B365D]">Edit Profile</h2>
-              <p className="text-[11px] text-[#4A6B82]">Real-time personal info, profile avatar &amp; phone verification</p>
+              <h2 className="text-base font-bold text-[#1B365D]">Edit Profile</h2>
+              <p className="text-xs text-[#4A6B82]">Synced live with your Balay-Inn account</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-full hover:bg-gray-200 text-[#4A6B82] transition-colors cursor-pointer"
+            className="p-1.5 rounded-full hover:bg-slate-200/70 text-[#4A6B82] transition-colors cursor-pointer"
+            aria-label="Close edit profile"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[82vh] overflow-y-auto">
-          
-          {/* Active Avatar Preview (Avatar graphic only, NO character name) */}
-          <div className="flex items-center gap-4 p-3.5 bg-[#F6F9FB] rounded-2xl border border-[#CFDEEA]">
-            <div className="w-16 h-16 rounded-2xl overflow-hidden border-2 border-[#4682B4] shadow-xs bg-white shrink-0">
-              <img
-                src={currentCharacter.svgDataUri}
-                alt="Selected profile avatar"
-                className="w-full h-full object-cover"
-              />
+        <form onSubmit={handleSubmit} className="p-6 space-y-5 flex-1 min-h-0 overflow-y-auto">
+          {saveError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2 text-xs text-rose-700 font-medium">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>{saveError}</span>
             </div>
-            <div className="flex-1">
-              <div className="flex items-center gap-2">
-                <span className="font-extrabold text-sm text-[#1B365D]">Profile Avatar</span>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#EAF2F8] text-[#4682B4]">
-                  Active Icon
-                </span>
-              </div>
-              <p className="text-[11px] text-[#4A6B82] mt-0.5">
-                Click any character avatar below to change your account illustration.
-              </p>
-              {currentUser.email && (
-                <p className="text-[10px] text-[#8C9E92] mt-1 font-mono">
-                  Account: {currentUser.email}
-                </p>
-              )}
-            </div>
-          </div>
+          )}
 
-          {/* Character Avatar Picker Grid (Avatars kept, names removed) */}
-          <div>
-            <label className="block text-xs font-bold text-[#1B365D] uppercase tracking-wider mb-2 flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-[#4682B4]" />
-              <span>Choose Profile Avatar</span>
-            </label>
-            <div className="grid grid-cols-4 gap-2.5">
+          {/* Avatar Upload & Picker */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-16 h-16 rounded-2xl overflow-hidden border border-[#CFDEEA] bg-[#F6F9FB] shrink-0">
+                  <img
+                    src={getAvatarUrl(effectiveAvatar, currentUser.role)}
+                    alt="Selected profile avatar"
+                    onError={(e) => {
+                      (e.currentTarget as HTMLImageElement).src = currentCharacter.svgDataUri;
+                    }}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-sm font-bold text-[#1B365D] block">Profile Photo</span>
+                  <p className="text-xs text-[#4A6B82]">
+                    {customAvatarUrl ? 'Using your uploaded photo.' : 'Upload a photo or choose an avatar below.'}
+                  </p>
+                </div>
+              </div>
+              <div className="shrink-0">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleAvatarFileSelected}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploadingAvatar}
+                  className="h-9 px-3 bg-[#EAF2F8] hover:bg-[#dce8f2] text-[#1B365D] rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+                >
+                  {uploadingAvatar ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Camera className="w-3.5 h-3.5 text-[#4682B4]" />
+                  )}
+                  <span>{uploadingAvatar ? 'Uploading...' : 'Upload'}</span>
+                </button>
+              </div>
+            </div>
+            {avatarError && (
+              <p className="text-xs text-rose-600 font-medium">{avatarError}</p>
+            )}
+            <div className="grid grid-cols-4 gap-2">
               {CHARACTER_AVATARS.map((character: CharacterAvatarInfo) => {
-                const isSelected = selectedCharacterId === character.id;
+                const isSelected = !customAvatarUrl && selectedCharacterId === character.id;
                 return (
                   <button
                     key={character.id}
                     type="button"
-                    onClick={() => setSelectedCharacterId(character.id)}
-                    className={`relative p-2.5 rounded-2xl border-2 transition-all flex flex-col items-center justify-center cursor-pointer group ${
+                    onClick={() => {
+                      setCustomAvatarUrl(null);
+                      setSelectedCharacterId(character.id);
+                    }}
+                    className={`relative p-2 rounded-xl border transition-all flex items-center justify-center cursor-pointer ${
                       isSelected
-                        ? 'border-[#4682B4] bg-[#EAF2F8] shadow-xs scale-102 ring-2 ring-[#4682B4]/20'
+                        ? 'border-[#1B365D] bg-[#EAF2F8] ring-2 ring-[#1B365D]/15'
                         : 'border-[#EAF2F8] bg-white hover:border-[#CFDEEA] hover:bg-[#F6F9FB]'
                     }`}
-                    title="Select this profile avatar"
+                    title="Select avatar"
                   >
-                    <div className="w-12 h-12 rounded-xl overflow-hidden bg-white shadow-2xs">
-                      <img 
-                        src={character.svgDataUri} 
-                        alt="Avatar option" 
-                        className="w-full h-full object-cover" 
+                    <div className="w-11 h-11 rounded-lg overflow-hidden bg-white">
+                      <img
+                        src={character.svgDataUri}
+                        alt="Avatar option"
+                        className="w-full h-full object-cover"
                       />
                     </div>
                     {isSelected && (
-                      <span className="absolute -top-1.5 -right-1.5 w-4.5 h-4.5 rounded-full bg-[#1B365D] text-white flex items-center justify-center text-[10px] shadow-xs">
-                        <Check className="w-3 h-3 text-sky-200" />
+                      <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#1B365D] text-white flex items-center justify-center">
+                        <Check className="w-2.5 h-2.5" />
                       </span>
                     )}
                   </button>
@@ -239,173 +345,183 @@ export const EditProfileModal: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Full Display Name Input (Based on real user) */}
+          {/* Display Name */}
           <div>
-            <label className="block text-xs font-bold text-[#1B365D] uppercase tracking-wider mb-1.5 flex items-center justify-between">
-              <span>Display Name</span>
-              <span className="text-[10px] font-normal text-[#4A6B82]">Your real name on the platform</span>
-            </label>
+            <label className="block text-xs font-bold text-[#1B365D] mb-1.5">Full Name</label>
             <input
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
               required
-              placeholder="e.g. Kenneth Arpon"
-              className="w-full px-3.5 py-2.5 text-xs bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl focus:outline-hidden focus:border-[#4682B4] focus:bg-white font-medium text-[#1B365D]"
+              placeholder="e.g. Janeth Halder"
+              className="w-full h-11 px-3.5 text-sm bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl focus:outline-hidden focus:border-[#1B365D] focus:bg-white text-[#1B365D]"
             />
           </div>
 
-          {/* Phone Number & Real-time Verification Section */}
-          <div className="p-4 bg-white rounded-2xl border border-[#CFDEEA] space-y-3">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-bold text-[#1B365D] uppercase tracking-wider flex items-center gap-1.5">
-                <Phone className="w-3.5 h-3.5 text-[#4682B4]" />
-                <span>Contact Phone Number</span>
+          {/* Email Verification Section */}
+          <div className="pt-4 border-t border-[#EAF2F8] space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-bold text-[#1B365D] flex items-center gap-1.5">
+                <Mail className="w-3.5 h-3.5 text-[#4682B4]" />
+                <span>Email Verification</span>
               </label>
-
-              {/* Status Badge */}
-              {isPhoneVerified ? (
-                <div className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 text-[11px] font-extrabold border border-emerald-300">
+              {isEmailVerified ? (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Verified Number</span>
-                </div>
+                  <span>Verified</span>
+                </span>
               ) : (
-                <div className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 text-[11px] font-semibold border border-amber-300">
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700">
                   <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
-                  <span>Unverified Phone</span>
-                </div>
+                  <span>Not verified</span>
+                </span>
               )}
             </div>
 
-            {/* Provider / Anti-Scammer Carrier Detection */}
-            {phone && telcoInfo && (
-              <div className="flex items-center justify-between text-[11px] px-2.5 py-1 rounded-lg border bg-slate-50 border-slate-200">
-                <div className="flex items-center gap-1.5">
-                  <Smartphone className="w-3.5 h-3.5 text-[#4682B4]" />
-                  <span className="text-[#4A6B82]">Detected Carrier:</span>
-                  <span className="font-bold text-[#1B365D]">{telcoInfo.provider}</span>
-                </div>
-                <span className="text-[10px] text-emerald-700 font-semibold flex items-center gap-1">
-                  <ShieldCheck className="w-3 h-3 text-emerald-600" />
-                  PH Format Valid
-                </span>
-              </div>
-            )}
-
             <div className="flex items-center gap-2">
               <input
-                type="tel"
-                value={phone}
-                onChange={(e) => {
-                  const newVal = e.target.value;
-                  setPhone(newVal);
-                  // If number is changed, immediately mark unverified until verified
-                  if (newVal.trim() !== (currentUser.phone || '').trim()) {
-                    setIsPhoneVerified(false);
-                    setVerifyingPhone(false);
-                  }
-                }}
-                placeholder="0917 123 4567 or +63 9XX XXX XXXX"
-                className="flex-1 px-3.5 py-2 text-xs bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl focus:outline-hidden focus:border-[#4682B4] focus:bg-white font-medium text-[#1B365D]"
+                type="email"
+                value={currentUser.email || ''}
+                readOnly
+                className="flex-1 h-11 px-3.5 text-sm bg-slate-50 border border-[#EAF2F8] rounded-xl text-[#4A6B82] cursor-not-allowed"
               />
-
-              {!isPhoneVerified && !verifyingPhone && (
+              {!isEmailVerified && !verifyingEmail && (
                 <button
                   type="button"
-                  onClick={handleStartVerify}
-                  className="px-3.5 py-2 bg-[#1B365D] hover:bg-[#132846] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer flex items-center gap-1.5 shrink-0"
-                  title="Verify phone via 6-digit SMS code"
+                  onClick={handleSendEmailCode}
+                  disabled={sendingCode || !currentUser.email}
+                  className="h-11 px-4 bg-[#1B365D] hover:bg-[#132846] disabled:opacity-60 text-white rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 shrink-0"
                 >
-                  <ShieldCheck className="w-3.5 h-3.5 text-sky-200" />
-                  <span>Verify via SMS</span>
+                  {sendingCode ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-3.5 h-3.5 text-sky-200" />
+                  )}
+                  <span>{sendingCode ? 'Sending...' : 'Send Verification'}</span>
                 </button>
               )}
             </div>
 
-            {/* Simulated Live SMS OTP Verification Box */}
-            {verifyingPhone && (
-              <div className="p-3.5 bg-sky-50 rounded-2xl border border-sky-200 space-y-2.5 animate-in fade-in duration-150">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="space-y-0.5">
-                    <p className="text-xs text-[#1B365D] font-extrabold flex items-center gap-1.5">
-                      <ShieldCheck className="w-4 h-4 text-[#4682B4]" />
-                      <span>SMS Verification Dispatched</span>
-                    </p>
-                    <p className="text-[11px] text-[#4A6B82]">
-                      A 6-digit verification code was sent to <strong>{phone}</strong>.
-                    </p>
-                  </div>
-                  <span className="text-[10px] bg-sky-200/70 text-[#1B365D] px-2 py-0.5 rounded-md font-bold">
-                    Expires in 5m
-                  </span>
-                </div>
+            {verifyError && (
+              <p className="text-xs text-rose-600 font-medium">{verifyError}</p>
+            )}
+            {verifySuccess && !verifyError && (
+              <p className="text-xs text-emerald-700 font-medium">{verifySuccess}</p>
+            )}
 
-                {/* Simulated SMS banner for instant testability */}
-                <div className="p-2 bg-white rounded-xl border border-sky-300 flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] text-[#4A6B82]">Carrier SMS Code:</span>
-                    <span className="font-mono font-black text-sm text-[#1B365D] tracking-widest">{generatedOtp}</span>
-                  </div>
+            {verifyingEmail && !isEmailVerified && (
+              <div className="p-3.5 bg-[#F6F9FB] rounded-xl border border-[#CFDEEA] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#1B365D]">
+                    Enter code from your email
+                  </span>
                   <button
                     type="button"
-                    onClick={handleAutoFillCode}
-                    className="px-2 py-1 bg-sky-100 hover:bg-sky-200 text-[#1B365D] rounded-lg text-[10px] font-bold transition flex items-center gap-1 cursor-pointer"
+                    onClick={handleSendEmailCode}
+                    disabled={sendingCode || resendCooldown > 0}
+                    className="text-xs text-[#4682B4] hover:text-[#1B365D] disabled:opacity-50 font-semibold flex items-center gap-1 cursor-pointer"
                   >
-                    <Copy className="w-3 h-3" />
-                    <span>{copiedOtp ? 'Filled!' : 'Auto-fill'}</span>
+                    <RefreshCw className={`w-3 h-3 ${sendingCode ? 'animate-spin' : ''}`} />
+                    <span>{resendCooldown > 0 ? `Resend (${resendCooldown}s)` : 'Resend'}</span>
                   </button>
                 </div>
-
-                <div className="flex items-center gap-2 pt-1">
+                <div className="flex items-center gap-2">
                   <input
                     type="text"
-                    maxLength={6}
-                    placeholder="6-digit code"
+                    inputMode="numeric"
+                    maxLength={8}
+                    placeholder="Enter code"
                     value={otpCode}
                     onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
-                    className="w-32 px-3 py-1.5 text-xs bg-white border border-sky-300 rounded-xl font-bold text-center tracking-widest focus:outline-hidden text-[#1B365D]"
+                    className="flex-1 h-10 px-3 text-sm bg-white border border-[#CFDEEA] rounded-lg font-semibold text-center tracking-widest focus:outline-hidden focus:border-[#1B365D] text-[#1B365D]"
                   />
                   <button
                     type="button"
-                    onClick={handleConfirmOtp}
-                    className="px-3.5 py-1.5 bg-[#1B365D] hover:bg-[#132846] text-white rounded-xl text-xs font-bold transition cursor-pointer shadow-2xs"
+                    onClick={handleConfirmEmailCode}
+                    disabled={confirmingCode || otpCode.length < 6}
+                    className="h-10 px-4 bg-[#1B365D] hover:bg-[#132846] disabled:opacity-60 text-white rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5"
                   >
-                    Confirm Code
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setVerifyingPhone(false);
-                      setOtpError('');
-                    }}
-                    className="px-2.5 py-1.5 text-xs text-gray-500 hover:text-gray-700 font-medium cursor-pointer"
-                  >
-                    Cancel
+                    {confirmingCode && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>{confirmingCode ? 'Checking...' : 'Verify'}</span>
                   </button>
                 </div>
-
-                {otpError && (
-                  <p className="text-[11px] text-red-600 font-semibold">{otpError}</p>
-                )}
+                <p className="text-[11px] text-[#4A6B82]">
+                  If your email includes a link instead of a code, click the link to verify automatically.
+                </p>
               </div>
             )}
           </div>
 
+          {/* Contact Phone Number (editable, no broken SMS OTP) */}
+          <div className="pt-4 border-t border-[#EAF2F8] space-y-1.5">
+            <label className="text-xs font-bold text-[#1B365D] flex items-center gap-1.5">
+              <Phone className="w-3.5 h-3.5 text-[#4682B4]" />
+              <span>Contact Phone Number</span>
+              <span className="font-normal text-[#8C9E92]">(optional)</span>
+            </label>
+            <input
+              type="tel"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="0917 123 4567 or +63 9XX XXX XXXX"
+              className="w-full h-11 px-3.5 text-sm bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl focus:outline-hidden focus:border-[#1B365D] focus:bg-white text-[#1B365D]"
+            />
+          </div>
+
+          {/* Privacy Preferences */}
+          <div className="pt-4 border-t border-[#EAF2F8] space-y-2.5">
+            <span className="text-xs font-bold text-[#1B365D] block">Privacy &amp; Notifications</span>
+            <label className="flex items-center justify-between gap-3 cursor-pointer py-1">
+              <div>
+                <span className="text-xs font-semibold text-[#1B365D] block">
+                  Share phone number with hosts
+                </span>
+                <span className="text-[11px] text-[#4A6B82]">
+                  Allows hosts to contact you on confirmed viewing requests.
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={sharePhoneWithHost}
+                onChange={(e) => setSharePhoneWithHost(e.target.checked)}
+                className="w-4 h-4 accent-[#1B365D] cursor-pointer"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-3 cursor-pointer py-1">
+              <div>
+                <span className="text-xs font-semibold text-[#1B365D] block">
+                  Email notifications
+                </span>
+                <span className="text-[11px] text-[#4A6B82]">
+                  Receive viewing updates and message alerts by email.
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={emailNotifications}
+                onChange={(e) => setEmailNotifications(e.target.checked)}
+                className="w-4 h-4 accent-[#1B365D] cursor-pointer"
+              />
+            </label>
+          </div>
+
           {/* Action Buttons */}
-          <div className="pt-3 border-t border-[#EAF2F8] flex items-center justify-end gap-2">
+          <div className="pt-4 border-t border-[#EAF2F8] flex items-center justify-end gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-semibold text-[#4A6B82] hover:text-[#1B365D] rounded-xl hover:bg-gray-100 transition cursor-pointer"
+              disabled={saving}
+              className="h-10 px-4 text-xs font-semibold text-[#4A6B82] hover:text-[#1B365D] rounded-xl hover:bg-slate-100 transition cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2.5 bg-[#1B365D] hover:bg-[#132846] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer flex items-center gap-1.5 hover:scale-101"
+              disabled={saving}
+              className="h-10 px-5 bg-[#1B365D] hover:bg-[#132846] disabled:opacity-60 text-white rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5"
             >
-              <Check className="w-4 h-4 text-[#5B9BD5]" />
-              <span>Save Profile Revisions</span>
+              {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+              <span>{saving ? 'Saving...' : 'Save Changes'}</span>
             </button>
           </div>
         </form>

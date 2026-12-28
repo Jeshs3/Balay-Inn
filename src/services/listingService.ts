@@ -1,13 +1,20 @@
 import { supabase } from '../lib/supabaseClient';
-import { BoardingHouseListing, FilterOptions, ListingStatus, RoomType, PrivateVerificationData } from '../types';
-import { 
-  mapListingFromSupabase, 
-  mapListingToSupabase, 
-  mapRoomFromSupabase, 
-  mapRoomToSupabase, 
-  mapPrivateVerificationFromSupabase 
+import {
+  BoardingHouseListing,
+  FilterOptions,
+  ListingStatus,
+  RoomType,
+  PrivateVerificationData,
+} from '../types';
+import {
+  mapListingFromSupabase,
+  mapListingToSupabase,
+  mapPrivateVerificationFromSupabase,
+  mapRoomToSupabase,
+  isValidUuid,
 } from './mappers';
 import { calculateDistanceKm } from '../utils/distance';
+import { matchesPropertyTypeFilter } from '../utils/propertyTypes';
 
 export interface ListingFetchOptions {
   filters?: Partial<FilterOptions>;
@@ -15,19 +22,18 @@ export interface ListingFetchOptions {
 }
 
 /**
- * Fetch approved public listings.
- * Enforces rule: status = 'approved' AND is_illustrative_demo = false.
+ * Fetch approved / active public listings from public.properties.
+ * Supports both new uppercase statuses ('ACTIVE') and legacy ('approved').
  */
 export async function getApprovedListings(options?: ListingFetchOptions): Promise<BoardingHouseListing[]> {
   const filters = options?.filters;
   const userCoords = options?.userCoords;
 
   try {
-    // Try joined query first
     let query = supabase
-      .from('boarding_house_listings')
-      .select('*, room_types(*), listing_photos(*)')
-      .eq('status', 'approved')
+      .from('properties')
+      .select('*')
+      .in('status', ['approved', 'ACTIVE'])
       .eq('is_illustrative_demo', false);
 
     if (filters?.barangay && filters.barangay !== 'All' && filters.barangay.trim()) {
@@ -45,96 +51,72 @@ export async function getApprovedListings(options?: ListingFetchOptions): Promis
     const { data, error } = await query;
 
     if (error) {
-      console.warn('Primary joined listing query error, trying standard select:', error.message);
-      // Fallback query without relations if foreign keys are not yet established
-      const fallbackQuery = supabase
-        .from('boarding_house_listings')
-        .select('*')
-        .eq('status', 'approved')
-        .eq('is_illustrative_demo', false);
-
-      const { data: fallbackData, error: fallbackError } = await fallbackQuery;
-      if (fallbackError) {
-        console.error('Error fetching approved listings:', fallbackError);
-        return [];
-      }
-      return processRawListings(fallbackData || [], filters, userCoords);
+      console.error('Error fetching approved properties:', error.message);
+      return [];
     }
 
     return processRawListings(data || [], filters, userCoords);
   } catch (err) {
-    console.error('Failed to get approved listings:', err);
+    console.error('Failed to get approved properties:', err);
     return [];
   }
 }
 
 /**
- * Helper to map and apply client-side text and distance sorting/filtering
+ * Helper to map and apply client-side text, amenity, gender, and distance filtering/sorting.
  */
 function processRawListings(
-  rows: any[], 
-  filters?: Partial<FilterOptions>, 
+  rows: any[],
+  filters?: Partial<FilterOptions>,
   userCoords?: { lat: number; lng: number }
 ): BoardingHouseListing[] {
-  let listings = rows.map(row => {
-    const rawRooms = Array.isArray(row.room_types) ? row.room_types : (Array.isArray(row.rooms) ? row.rooms : []);
-    const rooms = rawRooms.map(mapRoomFromSupabase);
+  let listings = rows.map((row) => mapListingFromSupabase(row));
 
-    const rawPhotos = Array.isArray(row.listing_photos) 
-      ? row.listing_photos.map((p: any) => p.photo_url || p.url)
-      : (Array.isArray(row.photos) ? row.photos : []);
-
-    return mapListingFromSupabase(row, rooms, rawPhotos);
-  });
-
-  // Client-side text search if provided
   if (filters?.searchQuery && filters.searchQuery.trim()) {
     const q = filters.searchQuery.toLowerCase().trim();
-    listings = listings.filter(l => 
-      l.title.toLowerCase().includes(q) ||
-      l.barangay.toLowerCase().includes(q) ||
-      l.nearbyLandmark.toLowerCase().includes(q) ||
-      l.shortDescription.toLowerCase().includes(q) ||
-      l.fullDescription.toLowerCase().includes(q)
+    listings = listings.filter(
+      (l) =>
+        l.title.toLowerCase().includes(q) ||
+        l.barangay.toLowerCase().includes(q) ||
+        l.city.toLowerCase().includes(q) ||
+        l.nearbyLandmark.toLowerCase().includes(q) ||
+        l.shortDescription.toLowerCase().includes(q) ||
+        l.fullDescription.toLowerCase().includes(q)
     );
   }
 
-  // Gender rule filter
+  if (filters?.propertyType && filters.propertyType !== 'all' && filters.propertyType !== 'All') {
+    listings = listings.filter((l) => matchesPropertyTypeFilter(l.propertyType, filters.propertyType));
+  }
+
   if (filters?.genderRule && filters.genderRule !== 'all') {
-    listings = listings.filter(l => 
-      l.rooms.some(r => r.genderRule === filters.genderRule || r.genderRule === 'all')
+    listings = listings.filter((l) =>
+      l.rooms.some((r) => r.genderRule === filters.genderRule || r.genderRule === 'all')
     );
   }
 
-  // Amenities filter
   if (filters?.amenities && filters.amenities.length > 0) {
-    listings = listings.filter(l => 
-      filters.amenities!.every(req => 
-        l.amenities.some(a => a.toLowerCase().includes(req.toLowerCase()))
+    listings = listings.filter((l) =>
+      filters.amenities!.every((req) =>
+        l.amenities.some((a) => a.toLowerCase().includes(req.toLowerCase()))
       )
     );
   }
 
-  // Distance filter
   if (userCoords && filters?.maxDistanceKm && filters.maxDistanceKm > 0) {
-    listings = listings.filter(l => {
+    listings = listings.filter((l) => {
       const dist = calculateDistanceKm(userCoords, { lat: l.latitude, lng: l.longitude });
       return dist <= filters.maxDistanceKm!;
     });
   }
 
-  // Sorting
   const sortBy = filters?.sortBy || 'nearest';
   listings.sort((a, b) => {
-    if (sortBy === 'lowest_price') {
-      return a.minMonthlyRent - b.minMonthlyRent;
-    }
+    if (sortBy === 'lowest_price') return a.minMonthlyRent - b.minMonthlyRent;
     if (sortBy === 'recently_updated') {
       return new Date(b.lastAvailabilityUpdate).getTime() - new Date(a.lastAvailabilityUpdate).getTime();
     }
-    if (sortBy === 'highest_available') {
-      return b.totalAvailableBeds - a.totalAvailableBeds;
-    }
+    if (sortBy === 'highest_available') return b.totalAvailableBeds - a.totalAvailableBeds;
     if (sortBy === 'nearest' && userCoords) {
       const distA = calculateDistanceKm(userCoords, { lat: a.latitude, lng: a.longitude });
       const distB = calculateDistanceKm(userCoords, { lat: b.latitude, lng: b.longitude });
@@ -147,60 +129,41 @@ function processRawListings(
 }
 
 /**
- * Fetch one single listing by its ID with full rooms, photos, and private verification if authorized.
+ * Fetch one single property by property_id, including verification_documents when authorized.
  */
-export async function getListingById(id: string, viewerRole?: string, viewerId?: string): Promise<BoardingHouseListing | null> {
+export async function getListingById(
+  id: string,
+  viewerRole?: string,
+  viewerId?: string
+): Promise<BoardingHouseListing | null> {
+  if (!isValidUuid(id)) return null;
   try {
     const { data, error } = await supabase
-      .from('boarding_house_listings')
-      .select('*, room_types(*), listing_photos(*)')
-      .eq('id', id)
+      .from('properties')
+      .select('*')
+      .eq('property_id', id)
       .maybeSingle();
 
-    if (error || !data) {
-      // Fallback single query
-      const { data: fbData, error: fbError } = await supabase
-        .from('boarding_house_listings')
+    if (error || !data) return null;
+
+    let privateVerification: PrivateVerificationData | undefined;
+    if (
+      viewerRole === 'admin' ||
+      (viewerRole === 'host' && viewerId && (viewerId === data.host_id || viewerId === data.owner_id))
+    ) {
+      const { data: docs } = await supabase
+        .from('verification_documents')
         .select('*')
-        .eq('id', id)
-        .maybeSingle();
+        .eq('property_id', id)
+        .order('created_at', { ascending: false })
+        .limit(1);
 
-      if (fbError || !fbData) return null;
-
-      // Query rooms and photos separately
-      const { data: roomsData } = await supabase.from('room_types').select('*').eq('listing_id', id);
-      const { data: photosData } = await supabase.from('listing_photos').select('*').eq('listing_id', id);
-
-      const rooms = (roomsData || []).map(mapRoomFromSupabase);
-      const photos = (photosData || []).map((p: any) => p.photo_url || p.url);
-
-      let privateVerification: PrivateVerificationData | undefined = undefined;
-      if (viewerRole === 'admin' || (viewerRole === 'host' && viewerId === fbData.host_id)) {
-        const { data: pv } = await supabase
-          .from('private_verification_data')
-          .select('*')
-          .eq('listing_id', id)
-          .maybeSingle();
-        if (pv) privateVerification = mapPrivateVerificationFromSupabase(pv);
+      if (docs && docs.length > 0) {
+        privateVerification = mapPrivateVerificationFromSupabase(docs[0]);
       }
-
-      return mapListingFromSupabase(fbData, rooms, photos, privateVerification);
     }
 
-    const rooms = Array.isArray(data.room_types) ? data.room_types.map(mapRoomFromSupabase) : [];
-    const photos = Array.isArray(data.listing_photos) ? data.listing_photos.map((p: any) => p.photo_url || p.url) : [];
-
-    let privateVerification: PrivateVerificationData | undefined = undefined;
-    if (viewerRole === 'admin' || (viewerRole === 'host' && viewerId === data.host_id)) {
-      const { data: pv } = await supabase
-        .from('private_verification_data')
-        .select('*')
-        .eq('listing_id', id)
-        .maybeSingle();
-      if (pv) privateVerification = mapPrivateVerificationFromSupabase(pv);
-    }
-
-    return mapListingFromSupabase(data, rooms, photos, privateVerification);
+    return mapListingFromSupabase(data, [], [], privateVerification);
   } catch (err) {
     console.error('getListingById error:', err);
     return null;
@@ -208,32 +171,19 @@ export async function getListingById(id: string, viewerRole?: string, viewerId?:
 }
 
 /**
- * Fetch all listings belonging to a specific host (any status: draft, pending, approved, etc.)
+ * Fetch all properties belonging to a specific host/owner.
  */
 export async function getHostListings(hostId: string): Promise<BoardingHouseListing[]> {
+  if (!hostId) return [];
   try {
     const { data, error } = await supabase
-      .from('boarding_house_listings')
-      .select('*, room_types(*), listing_photos(*)')
-      .eq('host_id', hostId)
+      .from('properties')
+      .select('*')
+      .or(`host_id.eq.${hostId},owner_id.eq.${hostId},poster_id.eq.${hostId}`)
       .order('created_at', { ascending: false });
 
-    if (error) {
-      const { data: fbData, error: fbErr } = await supabase
-        .from('boarding_house_listings')
-        .select('*')
-        .eq('host_id', hostId)
-        .order('created_at', { ascending: false });
-
-      if (fbErr || !fbData) return [];
-      return fbData.map(r => mapListingFromSupabase(r));
-    }
-
-    return (data || []).map(row => {
-      const rooms = (row.room_types || []).map(mapRoomFromSupabase);
-      const photos = (row.listing_photos || []).map((p: any) => p.photo_url || p.url);
-      return mapListingFromSupabase(row, rooms, photos);
-    });
+    if (error || !data) return [];
+    return data.map((row) => mapListingFromSupabase(row));
   } catch (err) {
     console.error('getHostListings error:', err);
     return [];
@@ -241,25 +191,17 @@ export async function getHostListings(hostId: string): Promise<BoardingHouseList
 }
 
 /**
- * Admin view: Fetch all listings regardless of status
+ * Admin view: Fetch all properties regardless of status.
  */
 export async function getAdminListings(): Promise<BoardingHouseListing[]> {
   try {
     const { data, error } = await supabase
-      .from('boarding_house_listings')
-      .select('*, room_types(*), listing_photos(*)')
+      .from('properties')
+      .select('*')
       .order('created_at', { ascending: false });
 
-    if (error || !data) {
-      const { data: fbData } = await supabase.from('boarding_house_listings').select('*').order('created_at', { ascending: false });
-      return (fbData || []).map(r => mapListingFromSupabase(r));
-    }
-
-    return data.map(row => {
-      const rooms = (row.room_types || []).map(mapRoomFromSupabase);
-      const photos = (row.listing_photos || []).map((p: any) => p.photo_url || p.url);
-      return mapListingFromSupabase(row, rooms, photos);
-    });
+    if (error || !data) return [];
+    return data.map((row) => mapListingFromSupabase(row));
   } catch (err) {
     console.error('getAdminListings error:', err);
     return [];
@@ -267,7 +209,7 @@ export async function getAdminListings(): Promise<BoardingHouseListing[]> {
 }
 
 /**
- * Create a new boarding house listing in Supabase
+ * Create a new property in public.properties and optionally record verification document metadata.
  */
 export async function createListing(payload: {
   listing: Partial<BoardingHouseListing>;
@@ -275,262 +217,260 @@ export async function createListing(payload: {
   photos?: string[];
   privateVerification?: Partial<PrivateVerificationData>;
 }): Promise<BoardingHouseListing> {
-  const listingData = mapListingToSupabase({
+  const rooms = (payload.rooms || payload.listing.rooms || []).map((r) => mapRoomToSupabase(r)) as RoomType[];
+  const photos = payload.photos || payload.listing.photos || [];
+
+  const dbPayload = mapListingToSupabase({
     ...payload.listing,
-    status: payload.listing.status || 'unverified',
+    rooms,
+    photos,
+    status: payload.listing.status || 'pending_verification',
     isIllustrativeDemo: false,
   });
 
-  // Insert listing
-  let { data: insertedListing, error: listingError } = await supabase
-    .from('boarding_house_listings')
-    .insert(listingData)
+  let { data: inserted, error } = await supabase
+    .from('properties')
+    .insert(dbPayload)
     .select()
     .single();
 
-  if (listingError && (listingError.message.includes('check constraint') || listingError.message.includes('status'))) {
-    listingData.status = 'pending_verification';
-    const retry = await supabase.from('boarding_house_listings').insert(listingData).select().single();
-    insertedListing = retry.data;
-    listingError = retry.error;
+  if (error && (error.message.includes('check constraint') || error.message.includes('status'))) {
+    dbPayload.status = 'UNDER_REVIEW';
+    const retry = await supabase.from('properties').insert(dbPayload).select().single();
+    inserted = retry.data;
+    error = retry.error;
   }
 
-  if (listingError || !insertedListing) {
-    console.error('Failed to create listing in Supabase:', listingError);
-    throw new Error(listingError?.message || 'Failed to create listing');
+  if (error || !inserted) {
+    throw new Error(error?.message || 'Failed to create property');
   }
 
-  const listingId = insertedListing.id;
-  const createdRooms: RoomType[] = [];
+  const propertyId = inserted.property_id;
 
-  // Insert rooms if provided
-  if (payload.rooms && payload.rooms.length > 0) {
-    const roomsToInsert = payload.rooms.map(r => mapRoomToSupabase(r, listingId));
-    const { data: insertedRooms, error: roomsError } = await supabase
-      .from('room_types')
-      .insert(roomsToInsert)
-      .select();
-
-    if (roomsError) {
-      console.warn('Failed to insert rooms:', roomsError);
-    } else if (insertedRooms) {
-      createdRooms.push(...insertedRooms.map(mapRoomFromSupabase));
+  if (payload.privateVerification && (payload.privateVerification.idDocumentName || payload.privateVerification.authorizationDocName)) {
+    const pv = payload.privateVerification;
+    const ownerUserId = isValidUuid(payload.listing.hostId) ? payload.listing.hostId : null;
+    const { error: docErr } = await supabase
+      .from('verification_documents')
+      .insert({
+        user_id: ownerUserId,
+        property_id: propertyId,
+        document_type: pv.idDocumentType || 'government_id',
+        document_url: pv.idDocumentName || pv.authorizationDocName || '',
+        status: 'pending',
+        admin_notes: pv.notesToAdmin || null,
+      });
+    if (docErr) {
+      console.warn('verification_documents insert notice:', docErr.message);
     }
   }
 
-  // Insert photos if provided
-  const createdPhotos: string[] = [];
-  if (payload.photos && payload.photos.length > 0) {
-    const photosToInsert = payload.photos.map((url, idx) => ({
-      listing_id: listingId,
-      photo_url: url,
-      is_cover: idx === 0,
-    }));
-    await supabase.from('listing_photos').insert(photosToInsert);
-    createdPhotos.push(...payload.photos);
-  }
-
-  // Insert private verification data if provided
-  if (payload.privateVerification) {
-    const pv = payload.privateVerification;
-    await supabase.from('private_verification_data').insert({
-      listing_id: listingId,
-      exact_address: pv.exactAddress,
-      host_full_name: pv.hostFullName,
-      host_phone: pv.hostPhone,
-      id_document_name: pv.idDocumentName,
-      id_document_type: pv.idDocumentType,
-      authorization_doc_name: pv.authorizationDocName,
-      is_owner: pv.isOwner,
-      manager_authorization_proof: pv.managerAuthorizationProof,
-      recent_property_photo_name: pv.recentPropertyPhotoName,
-      notes_to_admin: pv.notesToAdmin,
-    });
-  }
-
-  return mapListingFromSupabase(insertedListing, createdRooms, createdPhotos);
+  return mapListingFromSupabase(inserted);
 }
 
 /**
- * Update an existing listing
+ * Update an existing property row in public.properties.
  */
 export async function updateListing(
-  id: string, 
+  id: string,
   payload: {
     listing: Partial<BoardingHouseListing>;
     rooms?: Partial<RoomType>[];
     photos?: string[];
   }
 ): Promise<BoardingHouseListing> {
-  const listingData = mapListingToSupabase(payload.listing);
+  if (!isValidUuid(id)) {
+    throw new Error('Property ID must be a valid UUID to update in Supabase.');
+  }
 
-  const { data: updatedListing, error } = await supabase
-    .from('boarding_house_listings')
-    .update(listingData)
-    .eq('id', id)
+  const mergedListing: Partial<BoardingHouseListing> = {
+    ...payload.listing,
+    ...(payload.rooms !== undefined ? { rooms: payload.rooms as RoomType[] } : {}),
+    ...(payload.photos !== undefined ? { photos: payload.photos } : {}),
+  };
+
+  const dbPayload = mapListingToSupabase(mergedListing);
+  delete dbPayload.property_id;
+
+  const { data: updated, error } = await supabase
+    .from('properties')
+    .update(dbPayload)
+    .eq('property_id', id)
     .select()
     .single();
 
-  if (error || !updatedListing) {
-    throw new Error(error?.message || 'Failed to update listing');
+  if (error || !updated) {
+    throw new Error(error?.message || 'Failed to update property');
   }
 
-  // Update room types if provided
-  if (payload.rooms && payload.rooms.length > 0) {
-    // Delete existing rooms and insert fresh
-    await supabase.from('room_types').delete().eq('listing_id', id);
-    const roomsToInsert = payload.rooms.map(r => mapRoomToSupabase(r, id));
-    await supabase.from('room_types').insert(roomsToInsert);
-  }
-
-  // Update photos if provided
-  if (payload.photos) {
-    await supabase.from('listing_photos').delete().eq('listing_id', id);
-    if (payload.photos.length > 0) {
-      const photosToInsert = payload.photos.map((url, idx) => ({
-        listing_id: id,
-        photo_url: url,
-        is_cover: idx === 0,
-      }));
-      await supabase.from('listing_photos').insert(photosToInsert);
-    }
-  }
-
-  const refreshed = await getListingById(id);
-  if (!refreshed) throw new Error('Failed to retrieve refreshed listing');
-  return refreshed;
+  return mapListingFromSupabase(updated);
 }
 
 /**
- * Permanently delete a listing and all associated child relations
+ * Permanently delete a property and associated child rows referencing property_id.
  */
 export async function deleteListing(id: string): Promise<void> {
-  // Delete related child rows first
+  if (!isValidUuid(id)) return;
+
+  // Prefer atomic server-side cascade RPC when available
   try {
-    await supabase.from('room_types').delete().eq('listing_id', id);
-  } catch (e) {
-    console.warn('Delete room_types notice:', e);
-  }
-  try {
-    await supabase.from('listing_photos').delete().eq('listing_id', id);
-  } catch (e) {
-    console.warn('Delete listing_photos notice:', e);
-  }
-  try {
-    await supabase.from('private_verification_data').delete().eq('listing_id', id);
-  } catch (e) {
-    console.warn('Delete private_verification_data notice:', e);
-  }
-  try {
-    await supabase.from('saved_listings').delete().eq('listing_id', id);
-  } catch (e) {
-    console.warn('Delete saved_listings notice:', e);
-  }
-  try {
-    await supabase.from('inquiries').delete().eq('listing_id', id);
-  } catch (e) {
-    console.warn('Delete inquiries notice:', e);
-  }
-  try {
-    await supabase.from('listing_reports').delete().eq('listing_id', id);
-  } catch (e) {
-    console.warn('Delete listing_reports notice:', e);
+    const { data: rpcDeleted, error: rpcErr } = await supabase.rpc('delete_property_cascade', {
+      target_property_id: id,
+    });
+    if (!rpcErr && rpcDeleted !== undefined) {
+      return;
+    }
+    if (rpcErr && !rpcErr.message.toLowerCase().includes('function') && !rpcErr.message.toLowerCase().includes('could not find')) {
+      throw new Error(rpcErr.message || 'Failed to delete property from database');
+    }
+  } catch (rpcException: any) {
+    if (rpcException?.message?.includes('Not authorized')) {
+      throw rpcException;
+    }
   }
 
-  // Delete primary listing row from boarding_house_listings
-  const { error } = await supabase.from('boarding_house_listings').delete().eq('id', id);
-  if (error) {
-    // Try fallback table names in case schema uses alternate naming
-    const fallbackTables = ['properties', 'listings', 'boardinghouses'];
-    for (const tbl of fallbackTables) {
-      const res = await supabase.from(tbl).delete().eq('id', id);
-      if (!res.error) return;
+  const childDeletes: Array<{ table: string; column: string }> = [
+    { table: 'notifications', column: 'property_id' },
+    { table: 'verification_documents', column: 'property_id' },
+    { table: 'messages', column: 'property_id' },
+    { table: 'viewing_requests', column: 'property_id' },
+    { table: 'reports', column: 'target_id' },
+  ];
+
+  for (const { table, column } of childDeletes) {
+    const { error: childErr } = await supabase.from(table).delete().eq(column, id);
+    if (childErr) {
+      console.warn(`Delete ${table} notice:`, childErr.message);
     }
-    throw new Error(error.message || 'Failed to delete listing from database');
+  }
+
+  const { error } = await supabase.from('properties').delete().eq('property_id', id);
+  if (error) {
+    throw new Error(error.message || 'Failed to delete property from database');
   }
 }
 
 /**
- * Submit listing for admin verification
+ * Submit property for admin verification.
  */
 export async function submitListingForVerification(id: string): Promise<void> {
+  if (!isValidUuid(id)) return;
   let { error } = await supabase
-    .from('boarding_house_listings')
-    .update({ 
-      status: 'unverified',
-      updated_at: new Date().toISOString()
+    .from('properties')
+    .update({
+      status: 'pending_verification',
+      updated_at: new Date().toISOString(),
     })
-    .eq('id', id);
+    .eq('property_id', id);
 
   if (error && (error.message.includes('check constraint') || error.message.includes('status'))) {
     const retry = await supabase
-      .from('boarding_house_listings')
-      .update({ 
-        status: 'pending_verification',
-        updated_at: new Date().toISOString()
+      .from('properties')
+      .update({
+        status: 'UNDER_REVIEW',
+        updated_at: new Date().toISOString(),
       })
-      .eq('id', id);
+      .eq('property_id', id);
     error = retry.error;
   }
 
   if (error) {
-    throw new Error(`Failed to submit listing for verification: ${error.message}`);
+    throw new Error(`Failed to submit property for verification: ${error.message}`);
   }
 }
 
 /**
- * Admin change status (approve, suspend, archive, needs_changes)
+ * Admin update property status, verification flags, and review note.
  */
 export async function adminUpdateListingStatus(
-  id: string, 
-  status: ListingStatus, 
+  id: string,
+  status: ListingStatus,
   note?: string,
-  verifications?: any
+  verifications?: {
+    hostIdentity?: boolean;
+    authorizationToList?: boolean;
+    propertyLocation?: boolean;
+    listingDetails?: boolean;
+  },
+  reviewedBy?: string
 ): Promise<void> {
-  const updatePayload: any = {
+  if (!isValidUuid(id)) return;
+  const updatePayload: Record<string, any> = {
     status,
-    updated_at: new Date().toISOString()
+    updated_at: new Date().toISOString(),
+    reviewed_at: new Date().toISOString(),
   };
-  if (note !== undefined) updatePayload.admin_change_request_note = note;
-  if (verifications !== undefined) updatePayload.verifications = verifications;
+  if (note !== undefined) {
+    updatePayload.admin_review_note = note;
+    if (status === 'suspended' || status === 'PAUSED') {
+      updatePayload.suspension_reason = note;
+    }
+  }
+  if (reviewedBy && isValidUuid(reviewedBy)) {
+    updatePayload.reviewed_by = reviewedBy;
+  }
+  if (verifications) {
+    updatePayload.identity_submitted = Boolean(verifications.hostIdentity);
+    updatePayload.is_poster_authorized = Boolean(verifications.authorizationToList);
+    updatePayload.property_visited = Boolean(verifications.propertyLocation);
+    updatePayload.property_docs_reviewed = Boolean(verifications.listingDetails);
+    updatePayload.verification_level = [
+      verifications.hostIdentity,
+      verifications.authorizationToList,
+      verifications.propertyLocation,
+      verifications.listingDetails,
+    ].filter(Boolean).length;
+  }
 
   const { error } = await supabase
-    .from('boarding_house_listings')
+    .from('properties')
     .update(updatePayload)
-    .eq('id', id);
+    .eq('property_id', id);
 
   if (error) {
-    throw new Error(`Failed to update listing status: ${error.message}`);
+    throw new Error(`Failed to update property status: ${error.message}`);
   }
 }
 
 /**
- * Get all listings saved by a renter
+ * Get all properties saved in user_profiles.saved_listing_ids jsonb array.
  */
 export async function getSavedListings(renterId: string): Promise<BoardingHouseListing[]> {
+  if (!renterId || renterId === 'guest') return [];
   try {
-    const { data: savedRows, error: savedError } = await supabase
-      .from('saved_listings')
-      .select('listing_id')
-      .eq('renter_id', renterId);
+    const { data: profileRow, error: profileErr } = await supabase
+      .from('user_profiles')
+      .select('saved_listing_ids')
+      .eq('user_id', renterId)
+      .maybeSingle();
 
-    if (savedError || !savedRows || savedRows.length === 0) {
-      return [];
-    }
+    if (profileErr || !profileRow) return [];
 
-    const ids = savedRows.map(s => s.listing_id);
+    const ids: string[] = Array.isArray(profileRow.saved_listing_ids)
+      ? Array.from(
+          new Set(
+            profileRow.saved_listing_ids
+              .map((x: any) =>
+                typeof x === 'string'
+                  ? x.trim()
+                  : x && typeof x === 'object'
+                  ? String(x.property_id || x.id || '').trim()
+                  : ''
+              )
+              .filter((id: string) => isValidUuid(id))
+          )
+        )
+      : [];
+
+    if (ids.length === 0) return [];
 
     const { data, error } = await supabase
-      .from('boarding_house_listings')
-      .select('*, room_types(*), listing_photos(*)')
-      .in('id', ids);
+      .from('properties')
+      .select('*')
+      .in('property_id', ids);
 
     if (error || !data) return [];
-    return data.map(row => {
-      const rooms = (row.room_types || []).map(mapRoomFromSupabase);
-      const photos = (row.listing_photos || []).map((p: any) => p.photo_url || p.url);
-      return mapListingFromSupabase(row, rooms, photos);
-    });
+    return data.map((row) => mapListingFromSupabase(row));
   } catch (err) {
     console.error('getSavedListings error:', err);
     return [];

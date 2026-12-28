@@ -16,12 +16,12 @@ export const BalayInnLogo: React.FC<Props> = ({
 
   return (
     <img
-      src="/assets/aistudio/image_43c4cf15.png"
+      src="/assets/aistudio/app_logo_17c1e5a9.png"
       alt={alt}
       width={typeof size === 'number' ? size : undefined}
       height={typeof size === 'number' ? size : undefined}
       style={{ width: dimension, height: dimension }}
-      className={`shrink-0 select-none object-contain rounded-full shadow-2xs ${className}`}
+      className={`shrink-0 select-none object-cover rounded-xl shadow-2xs ${className}`}
       loading="eager"
     />
   );

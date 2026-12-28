@@ -1,16 +1,32 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  User, Shield, Calendar, Heart, Building, 
-  MapPin, Clock, LogOut, CheckCircle2, ChevronRight, 
-  Sparkles, Lock, MessageSquare, Info, Pencil, Trash2, AlertTriangle,
-  Bell, Check, X, AlertCircle, RefreshCw, Bed, Phone
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  User, Calendar, Heart, Building, Mail,
+  MapPin, LogOut, CheckCircle2, ShieldCheck,
+  MessageSquare, Pencil, Trash2, AlertTriangle,
+  X, AlertCircle, RefreshCw, Bed, Phone, Loader2,
+  Bell, Smartphone, Check
 } from 'lucide-react';
-import { UserProfile, UserRole, Inquiry } from '../types';
+import { UserProfile, UserRole, Inquiry, AppNotification } from '../types';
 import { storageService } from '../services/storage';
 import { getAvatarUrl } from '../utils/characterAvatars';
 import { EditProfileModal } from '../components/EditProfileModal';
 import { InquiryMessageModal } from '../components/InquiryMessageModal';
+import { VisitDayChecklist } from '../components/VisitDayChecklist';
 import { formatCapitalizedName } from '../utils/nameFormatter';
+import {
+  fetchLiveUserProfileFromSupabase,
+  updateLiveUserProfileInSupabase,
+  upgradeUserRoleToHost,
+  fetchLiveProfileStats,
+  sendEmailVerificationCode,
+  verifyEmailOtpCode,
+  LiveProfileStats,
+} from '../services/emailVerificationService';
+import {
+  getNotificationsForUser,
+  markNotificationRead,
+  markAllNotificationsRead,
+} from '../services/notificationService';
 
 interface Props {
   currentUser: UserProfile;
@@ -18,14 +34,25 @@ interface Props {
   onRoleChanged: (newRole: UserRole) => void;
   onLogout?: () => void;
   onDeleteProfile?: () => void;
-  onUpdateUser?: (updated: UserProfile) => void;
+  onUpdateUser?: (updated: UserProfile, skipRemoteUpsert?: boolean) => void;
   onOpenSavedTab: () => void;
   onOpenHostDashboard: () => void;
+  onOpenHostMessages?: () => void;
+  onOpenRenterMessages?: () => void;
   onOpenAdminPortal: () => void;
   onTriggerSignIn: () => void;
   onResetData: () => void;
   onOpenRolePrompt?: () => void;
   onRefresh?: () => void;
+  onUnreadNotificationsChange?: (count: number) => void;
+  focusNotificationsSignal?: number;
+}
+
+function formatReadableDate(iso?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 export const ProfileView: React.FC<Props> = ({
@@ -35,41 +62,308 @@ export const ProfileView: React.FC<Props> = ({
   onDeleteProfile,
   onUpdateUser,
   onOpenSavedTab,
+  onOpenHostDashboard,
+  onOpenHostMessages,
+  onOpenRenterMessages,
   onTriggerSignIn,
   onOpenRolePrompt,
   onRefresh,
+  onUnreadNotificationsChange,
+  focusNotificationsSignal,
 }) => {
-  const [inquiries, setInquiries] = useState<Inquiry[]>(() => 
+  const [liveUser, setLiveUser] = useState<UserProfile>(currentUser);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [liveStats, setLiveStats] = useState<LiveProfileStats>({
+    savedCount,
+    viewingRequestsCount: 0,
+    propertiesCount: 0,
+    unreadMessagesCount: 0,
+    totalMessagesCount: 0,
+    pendingVerificationsCount: 0,
+  });
+
+  const [inquiries, setInquiries] = useState<Inquiry[]>(() =>
     storageService.getInquiriesForUser(currentUser.id, currentUser.role)
   );
 
-  const reloadInquiries = () => {
-    setInquiries(storageService.getInquiriesForUser(currentUser.id, currentUser.role));
-  };
+  // Inline Email Verification States
+  const [showOtpBox, setShowOtpBox] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [sendingEmailCode, setSendingEmailCode] = useState(false);
+  const [verifyingCode, setVerifyingCode] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [emailVerifyError, setEmailVerifyError] = useState<string | null>(null);
+  const [emailVerifyMessage, setEmailVerifyMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    reloadInquiries();
-  }, [currentUser.id, currentUser.role]);
+  // Privacy Toggle Saving State
+  const [savingPrefKey, setSavingPrefKey] = useState<string | null>(null);
 
+  // Live Notifications (Host)
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [isLoadingNotifications, setIsLoadingNotifications] = useState(false);
+  const [markingAllRead, setMarkingAllRead] = useState(false);
+  const notificationsRef = useRef<HTMLDivElement>(null);
+
+  // Modals & Toasts
   type InquirySegment = 'all' | 'confirmed' | 'scheduled' | 'direct_message' | 'cancel';
   const [inquirySegment, setInquirySegment] = useState<InquirySegment>('all');
   const [activeMessageInquiry, setActiveMessageInquiry] = useState<Inquiry | null>(null);
-
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
-
-  // Host properties count (if host)
-  const hostListingsCount = React.useMemo(() => {
-    if (currentUser.role !== 'host') return 0;
-    return storageService.getListings('host', currentUser.id).filter(l => l.hostId === currentUser.id || !l.isIllustrativeDemo).length;
-  }, [currentUser.role, currentUser.id]);
-
-  // Renter Update Inquiry Modal State
+  const [showBecomeHostModal, setShowBecomeHostModal] = useState(false);
+  const [isUpgradingToHost, setIsUpgradingToHost] = useState(false);
   const [activeUpdatingInq, setActiveUpdatingInq] = useState<Inquiry | null>(null);
   const [updateType, setUpdateType] = useState<'decline' | 'inquire_again'>('decline');
   const [declineReasonPreset, setDeclineReasonPreset] = useState('Found another boarding house');
   const [customReasonNote, setCustomReasonNote] = useState('');
   const [actionSuccessToast, setActionSuccessToast] = useState<string | null>(null);
+  const [actionErrorToast, setActionErrorToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLiveUser(currentUser);
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [resendCooldown]);
+
+  const showSuccess = (msg: string) => {
+    setActionErrorToast(null);
+    setActionSuccessToast(msg);
+    setTimeout(() => setActionSuccessToast(null), 4500);
+  };
+
+  const showError = (msg: string) => {
+    setActionSuccessToast(null);
+    setActionErrorToast(msg);
+    setTimeout(() => setActionErrorToast(null), 5000);
+  };
+
+  const syncFromSupabase = useCallback(
+    async (silent = false) => {
+      if (currentUser.role === 'guest' || !currentUser.id || currentUser.id === 'guest') return;
+      if (!silent) setIsSyncing(true);
+      setSyncError(null);
+
+      try {
+        const [profileRes, stats, notifs] = await Promise.all([
+          fetchLiveUserProfileFromSupabase(currentUser.id),
+          fetchLiveProfileStats(currentUser.id, currentUser.role),
+          getNotificationsForUser(currentUser.id, currentUser.role === 'host' ? 'host' : currentUser.role === 'admin' ? 'admin' : 'renter'),
+          storageService.refreshInquiriesFromSupabase(),
+        ]);
+
+        if (profileRes.success && profileRes.user) {
+          const freshProfile: UserProfile = {
+            ...profileRes.user,
+            characterId: currentUser.characterId,
+            avatar: profileRes.user.avatar || currentUser.avatar,
+          };
+          setLiveUser(freshProfile);
+          if (onUpdateUser) {
+            onUpdateUser(freshProfile, true);
+          }
+          if (freshProfile.isEmailVerified) {
+            setShowOtpBox(false);
+            setEmailVerifyError(null);
+          }
+        } else if (profileRes.error && !silent) {
+          setSyncError(profileRes.error);
+        }
+
+        setLiveStats(stats);
+        setNotifications(notifs);
+        onUnreadNotificationsChange?.(notifs.filter((n) => !n.isRead).length);
+        setInquiries(storageService.getInquiriesForUser(currentUser.id, currentUser.role));
+      } catch (err: any) {
+        if (!silent) {
+          setSyncError(err?.message || 'Unable to sync profile right now.');
+        }
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [currentUser.id, currentUser.role]
+  );
+
+  useEffect(() => {
+    syncFromSupabase(true);
+  }, [syncFromSupabase]);
+
+  useEffect(() => {
+    if (!focusNotificationsSignal) return;
+    const t = setTimeout(() => {
+      notificationsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 120);
+    return () => clearTimeout(t);
+  }, [focusNotificationsSignal]);
+
+  const reloadNotifications = async () => {
+    if (!liveUser.id || liveUser.id === 'guest') return;
+    setIsLoadingNotifications(true);
+    try {
+      const notifs = await getNotificationsForUser(
+        liveUser.id,
+        liveUser.role === 'host' ? 'host' : liveUser.role === 'admin' ? 'admin' : 'renter'
+      );
+      setNotifications(notifs);
+      onUnreadNotificationsChange?.(notifs.filter((n) => !n.isRead).length);
+    } finally {
+      setIsLoadingNotifications(false);
+    }
+  };
+
+  const handleMarkNotificationRead = async (notifId: string) => {
+    const next = notifications.map((n) => (n.id === notifId ? { ...n, isRead: true } : n));
+    setNotifications(next);
+    onUnreadNotificationsChange?.(next.filter((n) => !n.isRead).length);
+    await markNotificationRead(notifId);
+  };
+
+  const handleMarkAllNotificationsRead = async () => {
+    if (!liveUser.id || liveUser.id === 'guest') return;
+    setMarkingAllRead(true);
+    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    onUnreadNotificationsChange?.(0);
+    try {
+      await markAllNotificationsRead(liveUser.id);
+    } finally {
+      setMarkingAllRead(false);
+    }
+  };
+
+  const reloadInquiries = async () => {
+    setIsSyncing(true);
+    await storageService.refreshInquiriesFromSupabase();
+    setInquiries(storageService.getInquiriesForUser(liveUser.id, liveUser.role));
+    const stats = await fetchLiveProfileStats(liveUser.id, liveUser.role);
+    setLiveStats(stats);
+    setIsSyncing(false);
+  };
+
+  // Real Email Verification Handlers
+  const handleSendVerificationEmail = async () => {
+    if (!liveUser.email) {
+      setEmailVerifyError('No email address is attached to this account.');
+      return;
+    }
+
+    setEmailVerifyError(null);
+    setEmailVerifyMessage(null);
+    setSendingEmailCode(true);
+
+    const res = await sendEmailVerificationCode(liveUser.email);
+    setSendingEmailCode(false);
+
+    if (!res.success) {
+      setEmailVerifyError(res.error || 'Could not send verification email. Please try again.');
+      return;
+    }
+
+    setShowOtpBox(true);
+    setOtpCode('');
+    setResendCooldown(60);
+    setEmailVerifyMessage(
+      `Verification email sent to ${liveUser.email}. Enter the code below or click the link in your inbox.`
+    );
+  };
+
+  const handleConfirmEmailOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanCode = otpCode.replace(/\D/g, '');
+    if (cleanCode.length < 6) {
+      setEmailVerifyError('Please enter the verification code from your email.');
+      return;
+    }
+
+    setEmailVerifyError(null);
+    setEmailVerifyMessage(null);
+    setVerifyingCode(true);
+
+    const res = await verifyEmailOtpCode(liveUser.email, cleanCode);
+    setVerifyingCode(false);
+
+    if (!res.success || !res.user) {
+      setEmailVerifyError(res.error || 'Invalid or expired code. Please request a new one.');
+      return;
+    }
+
+    const updated: UserProfile = {
+      ...liveUser,
+      ...res.user,
+      avatar: res.user.avatar || liveUser.avatar,
+      characterId: liveUser.characterId,
+    };
+    setLiveUser(updated);
+    if (onUpdateUser) onUpdateUser(updated, true);
+    setShowOtpBox(false);
+    setOtpCode('');
+    setEmailVerifyMessage(null);
+    showSuccess('Your email address is now verified and synced.');
+  };
+
+  const handleTogglePreference = async (
+    key: 'sharePhoneWithHost' | 'email_notifications' | 'allowLocationTracking',
+    nextValue: boolean
+  ) => {
+    setSavingPrefKey(key);
+    const res = await updateLiveUserProfileInSupabase(liveUser.id, {
+      privacy_preferences: {
+        ...liveUser.privacyPreferences,
+        [key]: nextValue,
+      },
+    });
+    setSavingPrefKey(null);
+
+    if (!res.success || !res.user) {
+      showError(res.error || 'Could not save preference right now.');
+      return;
+    }
+
+    const updated: UserProfile = {
+      ...liveUser,
+      ...res.user,
+      avatar: res.user.avatar || liveUser.avatar,
+      characterId: liveUser.characterId,
+    };
+    setLiveUser(updated);
+    if (onUpdateUser) onUpdateUser(updated, true);
+    showSuccess('Preference saved.');
+  };
+
+  const handleSaveProfileRevisions = (
+    updatedData: {
+      name: string;
+      phone: string;
+      isEmailVerified: boolean;
+      emailVerifiedAt?: string;
+      avatar: string;
+      characterId: string;
+      privacyPreferences?: UserProfile['privacyPreferences'];
+    },
+    skipRemoteUpsert = true
+  ) => {
+    const updated: UserProfile = {
+      ...liveUser,
+      name: updatedData.name,
+      phone: updatedData.phone,
+      isEmailVerified: updatedData.isEmailVerified,
+      emailVerifiedAt: updatedData.emailVerifiedAt,
+      avatar: updatedData.avatar,
+      characterId: updatedData.characterId,
+      privacyPreferences: updatedData.privacyPreferences || liveUser.privacyPreferences,
+    };
+    setLiveUser(updated);
+    if (onUpdateUser) {
+      onUpdateUser(updated, skipRemoteUpsert);
+    }
+    showSuccess('Profile updated.');
+  };
 
   const handleOpenUpdateRequest = (inquiry: Inquiry, type: 'decline' | 'inquire_again') => {
     setActiveUpdatingInq(inquiry);
@@ -81,7 +375,7 @@ export const ProfileView: React.FC<Props> = ({
   const handleDismissRenterNotif = (inquiryId: string) => {
     try {
       storageService.dismissInquiryNotification(inquiryId, 'renter');
-      reloadInquiries();
+      setInquiries(storageService.getInquiriesForUser(liveUser.id, liveUser.role));
     } catch (err: any) {
       console.warn('Error dismissing notification:', err);
     }
@@ -91,55 +385,29 @@ export const ProfileView: React.FC<Props> = ({
     if (!activeUpdatingInq) return;
 
     try {
-      const finalNote = updateType === 'decline'
-        ? (customReasonNote.trim() || declineReasonPreset)
-        : (customReasonNote.trim() || 'Renter changed request to general inquiry.');
+      const finalNote =
+        updateType === 'decline'
+          ? customReasonNote.trim() || declineReasonPreset
+          : customReasonNote.trim() || 'Renter changed request to general inquiry.';
 
       storageService.renterUpdateInquiry(
         activeUpdatingInq.id,
         updateType === 'decline' ? 'decline' : 'inquire_again',
-        currentUser,
+        liveUser,
         finalNote
       );
 
-      reloadInquiries();
+      setInquiries(storageService.getInquiriesForUser(liveUser.id, liveUser.role));
       if (onRefresh) onRefresh();
 
-      setActionSuccessToast(
+      showSuccess(
         updateType === 'decline'
-          ? `✓ Stay successfully declined. The host was notified and 1 bed has been made available again!`
-          : `✓ Updated to inquiry. The host was notified and the bed reservation was released.`
+          ? 'Stay declined. The host has been notified and the bed is available again.'
+          : 'Updated to general inquiry. The host has been notified.'
       );
-      setTimeout(() => setActionSuccessToast(null), 5000);
-
       setActiveUpdatingInq(null);
     } catch (err: any) {
-      alert(err.message || 'Failed to update request');
-    }
-  };
-
-  // Check if there are active notifications for renter
-  const unreadRenterNotifs = inquiries.filter(i => i.renterNotified);
-
-  const avatarUrl = getAvatarUrl(currentUser.avatar, currentUser.role);
-
-  const handleSaveProfileRevisions = (updatedData: {
-    name: string;
-    phone: string;
-    isPhoneVerified: boolean;
-    avatar: string;
-    characterId: string;
-  }) => {
-    if (onUpdateUser) {
-      const updated: UserProfile = {
-        ...currentUser,
-        name: updatedData.name,
-        phone: updatedData.phone,
-        isPhoneVerified: updatedData.isPhoneVerified,
-        avatar: updatedData.avatar,
-        characterId: updatedData.characterId,
-      };
-      onUpdateUser(updated);
+      showError(err.message || 'Failed to update request.');
     }
   };
 
@@ -152,220 +420,259 @@ export const ProfileView: React.FC<Props> = ({
     }
   };
 
+  const handleConfirmBecomeHost = async () => {
+    setIsUpgradingToHost(true);
+    const res = await upgradeUserRoleToHost(liveUser.id);
+    setIsUpgradingToHost(false);
+
+    if (!res.success || !res.user) {
+      showError(res.error || 'Could not switch your account to Host right now. Please try again.');
+      setShowBecomeHostModal(false);
+      return;
+    }
+
+    const upgradedUser: UserProfile = {
+      ...liveUser,
+      ...res.user,
+      role: 'host',
+      isHost: true,
+      avatar: res.user.avatar || liveUser.avatar,
+      characterId: liveUser.characterId,
+    };
+    setLiveUser(upgradedUser);
+    storageService.setCurrentUser(upgradedUser, true);
+    if (onUpdateUser) {
+      onUpdateUser(upgradedUser, true);
+    }
+    setShowBecomeHostModal(false);
+    showSuccess('Your account is now a Host account. Welcome to the Host Dashboard!');
+    setTimeout(() => {
+      onOpenHostDashboard();
+    }, 500);
+  };
+
   // ==========================================
   // GUEST MODE: NO PROFILE PAGE, ONLY SIGN IN
   // ==========================================
-  if (currentUser.role === 'guest') {
+  if (liveUser.role === 'guest') {
     return (
-      <div className="p-8 bg-white rounded-3xl border border-[#CFDEEA] text-center max-w-md mx-auto my-6 space-y-4 shadow-xs">
+      <div className="p-8 bg-white rounded-2xl border border-[#CFDEEA] text-center max-w-md mx-auto my-6 space-y-4 shadow-xs">
         <div className="w-14 h-14 rounded-2xl bg-[#EAF2F8] text-[#1B365D] flex items-center justify-center mx-auto">
           <User className="w-7 h-7 text-[#4682B4]" />
         </div>
         <div>
-          <h2 className="text-lg font-black text-[#1B365D]">Guest Explorer Mode</h2>
+          <h2 className="text-lg font-bold text-[#1B365D]">Guest Explorer Mode</h2>
           <p className="text-xs text-[#4A6B82] mt-1 leading-relaxed">
-            Guest mode does not have a profile page. Sign in to manage your viewing appointments, contact details, and account settings.
+            Sign in to view your account details, verify your email address, and manage viewing requests.
           </p>
         </div>
         <button
           onClick={onOpenRolePrompt || onTriggerSignIn}
-          className="w-full py-3 px-4 bg-[#4682B4] hover:bg-[#1B365D] active:bg-[#132846] text-white rounded-xl text-xs font-bold transition shadow-sm cursor-pointer flex items-center justify-center gap-2"
+          className="w-full h-11 px-4 bg-[#1B365D] hover:bg-[#132846] text-white rounded-xl text-sm font-bold transition shadow-xs cursor-pointer"
         >
-          <span>Sign In as Renter or Host</span>
+          Sign In as Renter or Host
         </button>
       </div>
     );
   }
 
-  // ==========================================
-  // HOST PROFILE
-  // ==========================================
-  if (currentUser.role === 'host') {
+  const avatarUrl = getAvatarUrl(liveUser.avatar, liveUser.role);
+  const unreadRenterNotifs = inquiries.filter((i) => i.renterNotified);
+  const isHost = liveUser.role === 'host';
+  const displayedSavedCount = Math.max(liveStats.savedCount, savedCount);
+  const sharePhoneEnabled = Boolean(liveUser.privacyPreferences?.sharePhoneWithHost);
+  const emailNotifsEnabled = liveUser.privacyPreferences?.email_notifications !== false;
+  const locationEnabled = liveUser.privacyPreferences?.allowLocationTracking !== false;
+
+  const renderEmailVerificationBlock = () => {
+    if (liveUser.isEmailVerified) {
+      return (
+        <div className="pt-4 border-t border-[#EAF2F8] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-xs font-bold text-[#1B365D]">Email verified</p>
+              <p className="text-xs text-[#4A6B82]">
+                {liveUser.email}
+                {liveUser.emailVerifiedAt
+                  ? ` · Verified ${formatReadableDate(liveUser.emailVerifiedAt)}`
+                  : ''}
+              </p>
+            </div>
+          </div>
+          {liveUser.isIdentityVerified && (
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+              <ShieldCheck className="w-4 h-4 text-emerald-600" />
+              <span>ID Verified</span>
+            </span>
+          )}
+        </div>
+      );
+    }
+
     return (
-      <div className="space-y-5 pb-12 pt-1">
-        {/* Simple Host Profile Card */}
-        <div className="bg-white p-6 rounded-3xl border border-[#CFDEEA] shadow-xs space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex items-center gap-4">
-              <div className="w-16 h-16 rounded-2xl bg-blue-50 text-blue-700 flex items-center justify-center font-bold text-2xl overflow-hidden border border-[#CFDEEA] shrink-0">
-                <img src={avatarUrl} alt={currentUser.name} className="w-full h-full object-cover" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="font-extrabold text-xl text-[#1B365D]">{formatCapitalizedName(currentUser.name)}</h2>
-                  <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 border border-blue-200 uppercase">
-                    Host
-                  </span>
-                </div>
-                <p className="text-xs text-[#4A6B82] mt-0.5">{currentUser.email || 'carlos.mendoza@lapulapu-host.ph'}</p>
-                <div className="flex items-center gap-2 mt-1">
-                  {currentUser.phone && (
-                    <span className="text-xs text-[#8C9E92]">{currentUser.phone}</span>
-                  )}
-                  {currentUser.isPhoneVerified ? (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold border border-emerald-300">
-                      <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                      <span>Phone Verified</span>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setIsEditModalOpen(true)}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 text-[10px] font-semibold border border-amber-300 hover:bg-amber-100 cursor-pointer transition-colors"
-                      title="Verify your mobile phone via SMS OTP"
-                    >
-                      <AlertTriangle className="w-3 h-3 text-amber-600" />
-                      <span>Unverified · Verify via SMS</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Direct Top Actions */}
-            <div className="flex items-center gap-2 self-start sm:self-auto">
-              <button
-                onClick={() => setIsEditModalOpen(true)}
-                className="py-2 px-3.5 bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#1B365D] border border-[#CFDEEA] rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <Pencil className="w-3.5 h-3.5 text-[#4682B4]" />
-                <span>Edit Profile</span>
-              </button>
-              {onLogout && (
-                <button
-                  onClick={onLogout}
-                  className="py-2 px-3.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>Log Out</span>
-                </button>
-              )}
+      <div className="pt-4 border-t border-[#EAF2F8] space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Mail className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-xs font-bold text-[#1B365D]">Verify your email address</p>
+              <p className="text-xs text-[#4A6B82]">
+                Confirm <span className="font-medium text-[#1B365D]">{liveUser.email || 'your email'}</span> to secure your account and receive updates.
+              </p>
             </div>
           </div>
-
-          {/* Simple Host Stats */}
-          <div className="grid grid-cols-2 gap-3 pt-3 border-t border-[#EAF2F8]">
-            <div className="p-4 bg-[#F6F9FB] rounded-2xl border border-[#EAF2F8]">
-              <span className="text-[10px] uppercase font-bold text-[#8C9E92] block">Added Properties</span>
-              <span className="text-xl font-black text-[#1B365D]">{hostListingsCount}</span>
-            </div>
-            <div className="p-4 bg-[#F6F9FB] rounded-2xl border border-[#EAF2F8]">
-              <span className="text-[10px] uppercase font-bold text-[#8C9E92] block">Tenant Inquiries</span>
-              <span className="text-xl font-black text-blue-700">{inquiries.length}</span>
-            </div>
-          </div>
-
-          {/* Danger Zone: Delete Profile */}
-          <div className="pt-3 border-t border-[#EAF2F8] flex justify-end">
+          <div className="flex items-center gap-2 shrink-0">
             <button
-              onClick={() => setShowDeleteModal(true)}
-              className="py-2 px-3.5 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+              type="button"
+              onClick={() => syncFromSupabase(false)}
+              disabled={isSyncing}
+              className="h-9 px-3 bg-white hover:bg-[#F6F9FB] text-[#4A6B82] border border-[#CFDEEA] rounded-xl text-xs font-semibold transition cursor-pointer"
             >
-              <Trash2 className="w-3.5 h-3.5 text-red-600" />
-              <span>Delete Profile</span>
+              Check status
+            </button>
+            <button
+              type="button"
+              onClick={handleSendVerificationEmail}
+              disabled={sendingEmailCode || resendCooldown > 0 || !liveUser.email}
+              className="h-9 px-4 bg-[#1B365D] hover:bg-[#132846] disabled:opacity-60 text-white rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5"
+            >
+              {sendingEmailCode && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>
+                {sendingEmailCode
+                  ? 'Sending...'
+                  : resendCooldown > 0
+                  ? `Resend (${resendCooldown}s)`
+                  : showOtpBox
+                  ? 'Resend email'
+                  : 'Verify email'}
+              </span>
             </button>
           </div>
         </div>
 
-        {/* Edit Profile Modal */}
-        <EditProfileModal
-          isOpen={isEditModalOpen}
-          currentUser={currentUser}
-          onClose={() => setIsEditModalOpen(false)}
-          onSave={handleSaveProfileRevisions}
-        />
+        {emailVerifyError && (
+          <p className="text-xs text-rose-600 font-medium pl-6">{emailVerifyError}</p>
+        )}
+        {emailVerifyMessage && !emailVerifyError && (
+          <p className="text-xs text-emerald-700 font-medium pl-6">{emailVerifyMessage}</p>
+        )}
 
-        {/* Delete Confirmation Modal */}
-        {showDeleteModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
-            <div className="bg-white rounded-3xl max-w-sm w-full p-6 space-y-4 shadow-2xl border border-red-200 text-center animate-in zoom-in-95 duration-200">
-              <div className="w-12 h-12 rounded-2xl bg-red-100 text-red-600 flex items-center justify-center mx-auto">
-                <AlertTriangle className="w-6 h-6" />
-              </div>
-              <h3 className="text-base font-extrabold text-[#1B365D]">Delete Host Profile?</h3>
-              <p className="text-xs text-[#4A6B82] leading-relaxed">
-                This will wipe your account profile and return you to the guest splash screen.
-              </p>
-              <div className="flex items-center gap-2 pt-2">
-                <button
-                  onClick={() => setShowDeleteModal(false)}
-                  className="flex-1 py-2.5 px-4 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-bold transition cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleConfirmDelete}
-                  className="flex-1 py-2.5 px-4 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
-                >
-                  Delete Profile
-                </button>
-              </div>
-            </div>
-          </div>
+        {showOtpBox && (
+          <form
+            onSubmit={handleConfirmEmailOtp}
+            className="ml-0 sm:ml-6 p-3.5 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl flex flex-col sm:flex-row sm:items-center gap-2.5"
+          >
+            <input
+              type="text"
+              inputMode="numeric"
+              maxLength={8}
+              placeholder="Enter email code"
+              value={otpCode}
+              onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
+              className="flex-1 h-10 px-3 text-sm bg-white border border-[#CFDEEA] rounded-lg font-semibold tracking-widest text-center focus:outline-hidden focus:border-[#1B365D] text-[#1B365D]"
+            />
+            <button
+              type="submit"
+              disabled={verifyingCode || otpCode.length < 6}
+              className="h-10 px-5 bg-[#1B365D] hover:bg-[#132846] disabled:opacity-60 text-white rounded-lg text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5"
+            >
+              {verifyingCode && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{verifyingCode ? 'Verifying...' : 'Confirm Code'}</span>
+            </button>
+          </form>
         )}
       </div>
     );
-  }
+  };
 
-  // ==========================================
-  // RENTER PROFILE
-  // ==========================================
   return (
     <div className="space-y-5 pb-12 pt-1">
-      {/* Account Profile Card */}
-      <div className="bg-white p-5 sm:p-6 rounded-3xl border border-[#CFDEEA] shadow-xs space-y-4">
+      {/* Feedback Toasts */}
+      {actionSuccessToast && (
+        <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs font-semibold text-emerald-900 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{actionSuccessToast}</span>
+          </div>
+          <button onClick={() => setActionSuccessToast(null)} className="text-emerald-700 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {(actionErrorToast || syncError) && (
+        <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl text-xs font-semibold text-rose-900 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{actionErrorToast || syncError}</span>
+          </div>
+          <button
+            onClick={() => {
+              setActionErrorToast(null);
+              setSyncError(null);
+            }}
+            className="text-rose-700 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Main Profile Card */}
+      <div className="bg-white p-5 sm:p-6 rounded-2xl border border-[#CFDEEA] shadow-xs space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <div className="w-16 h-16 rounded-2xl bg-[#EAF2F8] text-[#1B365D] flex items-center justify-center font-bold text-xl overflow-hidden border border-[#CFDEEA] shrink-0">
-              <img src={avatarUrl} alt={currentUser.name} className="w-full h-full object-cover" />
+          <div className="flex items-center gap-4 min-w-0">
+            <div className="w-16 h-16 rounded-2xl bg-[#EAF2F8] overflow-hidden border border-[#CFDEEA] shrink-0">
+              <img
+                src={avatarUrl}
+                alt={liveUser.name}
+                onError={(e) => {
+                  const fallback = getAvatarUrl(undefined, liveUser.role);
+                  if ((e.currentTarget as HTMLImageElement).src !== fallback) {
+                    (e.currentTarget as HTMLImageElement).src = fallback;
+                  }
+                }}
+                className="w-full h-full object-cover"
+              />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="font-extrabold text-lg sm:text-xl text-[#1B365D]">{formatCapitalizedName(currentUser.name)}</h2>
-                <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#EAF2F8] text-[#4682B4] border border-[#4682B4] uppercase">
-                  Renter
-                </span>
-              </div>
-              <p className="text-xs text-[#4A6B82] mt-0.5">
-                {currentUser.email || 'renter@balayinn.ph'}
+            <div className="min-w-0">
+              <h2 className="font-bold text-xl text-[#1B365D] truncate">
+                {formatCapitalizedName(liveUser.name)}
+              </h2>
+              <p className="text-xs text-[#4A6B82] truncate mt-0.5">
+                {liveUser.email || 'No email provided'}
               </p>
-              <div className="flex items-center gap-2 mt-1">
-                {currentUser.phone && (
-                  <span className="text-xs text-[#8C9E92]">{currentUser.phone}</span>
-                )}
-                {currentUser.isPhoneVerified ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold border border-emerald-300">
-                    <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                    <span>Phone Verified</span>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setIsEditModalOpen(true)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 text-[10px] font-semibold border border-amber-300 hover:bg-amber-100 cursor-pointer transition-colors"
-                    title="Verify your mobile phone via SMS OTP"
-                  >
-                    <AlertTriangle className="w-3 h-3 text-amber-600" />
-                    <span>Unverified · Verify via SMS</span>
-                  </button>
-                )}
-              </div>
+              <p className="text-[11px] text-[#8C9E92] mt-1">
+                {isHost ? 'Host account' : 'Renter account'} · Joined {formatReadableDate(liveUser.createdAt)}
+              </p>
             </div>
           </div>
 
-          {/* Action Buttons */}
-          <div className="flex items-center gap-2 self-start sm:self-auto">
+          <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
             <button
+              type="button"
+              onClick={() => syncFromSupabase(false)}
+              disabled={isSyncing}
+              className="h-9 px-3 bg-white hover:bg-[#F6F9FB] text-[#4A6B82] border border-[#CFDEEA] rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+              title="Refresh profile from Supabase"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setIsEditModalOpen(true)}
-              className="py-2 px-3.5 bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#1B365D] border border-[#CFDEEA] rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="h-9 px-3.5 bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#1B365D] border border-[#CFDEEA] rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
             >
               <Pencil className="w-3.5 h-3.5 text-[#4682B4]" />
               <span>Edit Profile</span>
             </button>
             {onLogout && (
               <button
+                type="button"
                 onClick={onLogout}
-                className="py-2 px-3.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="h-9 px-3.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>Log Out</span>
@@ -374,448 +681,697 @@ export const ProfileView: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Stats Grid for Renter */}
-        <div className="grid grid-cols-2 gap-3 pt-3 border-t border-[#EAF2F8]">
-          <button
-            onClick={onOpenSavedTab}
-            className="p-3.5 bg-[#F6F9FB] hover:bg-[#F3F7F4] rounded-2xl border border-[#EAF2F8] text-left transition-colors flex items-center justify-between cursor-pointer"
-          >
-            <div>
-              <span className="text-[10px] text-[#4A6B82] font-semibold uppercase block">Saved Places</span>
-              <span className="text-xl font-extrabold text-[#1B365D]">{savedCount}</span>
-            </div>
-            <Heart className="w-5 h-5 text-[#EF4444]" />
-          </button>
+        {/* Email Verification Block (Renters inline; Hosts use the dedicated Verification Panel below) */}
+        {!isHost && renderEmailVerificationBlock()}
 
-          <div className="p-3.5 bg-[#F6F9FB] rounded-2xl border border-[#EAF2F8] text-left flex items-center justify-between">
-            <div>
-              <span className="text-[10px] text-[#4A6B82] font-semibold uppercase block">Inquiries Sent</span>
-              <span className="text-xl font-extrabold text-[#1B365D]">{inquiries.length}</span>
-            </div>
-            <Calendar className="w-5 h-5 text-[#4682B4]" />
-          </div>
+        {/* Live Stats Grid */}
+        <div className="grid grid-cols-3 gap-3 pt-4 border-t border-[#EAF2F8]">
+          {isHost ? (
+            <>
+              <button
+                type="button"
+                onClick={onOpenHostDashboard}
+                className="p-3.5 bg-[#F6F9FB] hover:bg-[#EAF2F8] rounded-xl border border-[#EAF2F8] text-left transition cursor-pointer"
+              >
+                <div className="flex items-center justify-between text-[#4A6B82] mb-1">
+                  <span className="text-[11px] font-semibold">Properties</span>
+                  <Building className="w-4 h-4 text-[#4682B4]" />
+                </div>
+                <span className="text-xl font-bold text-[#1B365D]">{liveStats.propertiesCount}</span>
+              </button>
+              <div className="p-3.5 bg-[#F6F9FB] rounded-xl border border-[#EAF2F8] text-left">
+                <div className="flex items-center justify-between text-[#4A6B82] mb-1">
+                  <span className="text-[11px] font-semibold">Inquiries</span>
+                  <Calendar className="w-4 h-4 text-[#4682B4]" />
+                </div>
+                <span className="text-xl font-bold text-[#1B365D]">
+                  {Math.max(liveStats.viewingRequestsCount, inquiries.length)}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenHostMessages || onOpenHostDashboard}
+                className="p-3.5 bg-[#F6F9FB] hover:bg-[#EAF2F8] rounded-xl border border-[#EAF2F8] text-left transition cursor-pointer"
+                title="View and reply to messages"
+              >
+                <div className="flex items-center justify-between text-[#4A6B82] mb-1">
+                  <span className="text-[11px] font-semibold">Messages</span>
+                  <MessageSquare className="w-4 h-4 text-[#4682B4]" />
+                </div>
+                <span className="text-xl font-bold text-[#1B365D]">{liveStats.totalMessagesCount}</span>
+                {liveStats.unreadMessagesCount > 0 && (
+                  <span className="text-[10px] text-[#4682B4] font-semibold block">
+                    {liveStats.unreadMessagesCount} unread
+                  </span>
+                )}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={onOpenSavedTab}
+                className="p-3.5 bg-[#F6F9FB] hover:bg-[#EAF2F8] rounded-xl border border-[#EAF2F8] text-left transition cursor-pointer"
+              >
+                <div className="flex items-center justify-between text-[#4A6B82] mb-1">
+                  <span className="text-[11px] font-semibold">Saved</span>
+                  <Heart className="w-4 h-4 text-rose-500" />
+                </div>
+                <span className="text-xl font-bold text-[#1B365D]">{displayedSavedCount}</span>
+              </button>
+              <div className="p-3.5 bg-[#F6F9FB] rounded-xl border border-[#EAF2F8] text-left">
+                <div className="flex items-center justify-between text-[#4A6B82] mb-1">
+                  <span className="text-[11px] font-semibold">Viewings</span>
+                  <Calendar className="w-4 h-4 text-[#4682B4]" />
+                </div>
+                <span className="text-xl font-bold text-[#1B365D]">
+                  {Math.max(liveStats.viewingRequestsCount, inquiries.length)}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenRenterMessages}
+                className="p-3.5 bg-[#F6F9FB] hover:bg-[#EAF2F8] rounded-xl border border-[#EAF2F8] text-left transition cursor-pointer"
+              >
+                <div className="flex items-center justify-between text-[#4A6B82] mb-1">
+                  <span className="text-[11px] font-semibold">Messages</span>
+                  <MessageSquare className="w-4 h-4 text-[#4682B4]" />
+                </div>
+                <span className="text-xl font-bold text-[#1B365D] tabular-nums">{liveStats.totalMessagesCount}</span>
+                {liveStats.unreadMessagesCount > 0 && (
+                  <span className="text-[10px] text-[#4682B4] font-semibold block tabular-nums">
+                    {liveStats.unreadMessagesCount} unread
+                  </span>
+                )}
+              </button>
+            </>
+          )}
         </div>
 
-        {/* Delete Profile option */}
+        {/* Account Details (shown for renters; hosts have the full Verification panel below) */}
+        {!isHost && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-[#EAF2F8] text-xs">
+            <div>
+              <span className="text-[11px] text-[#8C9E92] block">Contact phone</span>
+              <span className="font-semibold text-[#1B365D] flex items-center gap-1.5 mt-0.5">
+                <Phone className="w-3.5 h-3.5 text-[#4682B4]" />
+                <span>{liveUser.phone || 'Not added yet'}</span>
+              </span>
+            </div>
+            <div>
+              <span className="text-[11px] text-[#8C9E92] block">Identity status</span>
+              <span className="font-semibold text-[#1B365D] block mt-0.5">
+                {liveUser.isIdentityVerified ? 'Verified' : 'Not submitted'}
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Host Verification Panel */}
+      {isHost && (
+        <div className="bg-white p-5 sm:p-6 rounded-2xl border border-[#CFDEEA] shadow-xs space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="font-bold text-sm text-[#1B365D]">Verification</h3>
+              <p className="text-xs text-[#4A6B82]">
+                Manage your host email, phone, and identity document status.
+              </p>
+            </div>
+            <ShieldCheck className="w-5 h-5 text-[#4682B4] shrink-0" />
+          </div>
+
+          <div className="divide-y divide-[#EAF2F8]">
+            {/* 1. Email Verification */}
+            <div className="pb-4 [&>div]:pt-0 [&>div]:border-t-0">
+              {renderEmailVerificationBlock()}
+            </div>
+
+            {/* 2. Phone Verification (Currently Unavailable) */}
+            <div className="py-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <Phone className="w-4 h-4 text-[#4682B4] shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="text-xs font-bold text-[#1B365D]">Phone number</p>
+                  <p className="text-xs text-[#4A6B82]">{liveUser.phone || 'Not added yet'}</p>
+                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 inline-flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span>Phone verification is currently unavailable. Please use email verification instead.</span>
+                  </p>
+                </div>
+              </div>
+              <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1 self-start shrink-0">
+                Unavailable
+              </span>
+            </div>
+
+            {/* 3. Identity Document (Mobile App ID Scan) */}
+            <div className="pt-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <Smartphone className="w-4 h-4 text-[#1B365D] shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="text-xs font-bold text-[#1B365D]">Identity document</p>
+                  {liveUser.isIdentityVerified ? (
+                    <p className="text-xs text-emerald-700 font-medium">
+                      Your government ID has been verified.
+                    </p>
+                  ) : liveStats.pendingVerificationsCount > 0 ? (
+                    <p className="text-xs text-amber-700 font-medium">
+                      Your identity document is currently pending review.
+                    </p>
+                  ) : (
+                    <p className="text-xs text-[#4A6B82] leading-relaxed">
+                      To add identity documents or scan your government ID, please log in to the <span className="font-semibold text-[#1B365D]">Balay-Inn mobile app</span> with this account.
+                    </p>
+                  )}
+                </div>
+              </div>
+              <span
+                className={`text-[11px] font-semibold rounded-lg px-2.5 py-1 border self-start shrink-0 ${
+                  liveUser.isIdentityVerified
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : liveStats.pendingVerificationsCount > 0
+                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                    : 'bg-[#EAF2F8] text-[#1B365D] border-[#CFDEEA]'
+                }`}
+              >
+                {liveUser.isIdentityVerified
+                  ? 'Verified'
+                  : liveStats.pendingVerificationsCount > 0
+                  ? 'Pending review'
+                  : 'Scan in mobile app'}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Become a Host Upgrade Card (Renters Only) */}
+      {liveUser.role === 'renter' && (
+        <div className="bg-white p-5 sm:p-6 rounded-2xl border border-[#CFDEEA] shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#EAF2F8] text-[#1B365D] flex items-center justify-center shrink-0">
+              <Building className="w-5 h-5 text-[#4682B4]" />
+            </div>
+            <div>
+              <h3 className="font-bold text-sm text-[#1B365D]">Become a Host</h3>
+              <p className="text-xs text-[#4A6B82] mt-0.5 leading-relaxed">
+                Have a boarding house, apartment, or studio to rent out? Switch your account to Host to list properties and manage renter inquiries.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowBecomeHostModal(true)}
+            className="h-10 px-4 bg-[#1B365D] hover:bg-[#132846] text-white rounded-xl text-xs font-bold transition cursor-pointer shrink-0 flex items-center justify-center gap-1.5"
+          >
+            <Building className="w-3.5 h-3.5 text-sky-200" />
+            <span>Switch to Host</span>
+          </button>
+        </div>
+      )}
+
+      {/* Privacy & Notification Preferences (Synced to Supabase privacy_preferences) */}
+      <div className="bg-white p-5 sm:p-6 rounded-2xl border border-[#CFDEEA] shadow-xs space-y-4">
+        <div>
+          <h3 className="font-bold text-sm text-[#1B365D]">Privacy &amp; Notifications</h3>
+          <p className="text-xs text-[#4A6B82]">
+            {isHost
+              ? 'Control how renters contact you and which host alerts you receive.'
+              : 'Changes save directly to your account.'}
+          </p>
+        </div>
+
+        <div className="divide-y divide-[#EAF2F8]">
+          <label className="flex items-center justify-between gap-4 py-3 cursor-pointer">
+            <div>
+              <span className="text-xs font-semibold text-[#1B365D] block">
+                {isHost ? 'Share phone number with renters' : 'Share phone number with hosts'}
+              </span>
+              <span className="text-[11px] text-[#4A6B82]">
+                {isHost
+                  ? 'Let renters see your contact number for confirmed viewing requests.'
+                  : 'Let hosts see your contact number when reviewing viewing requests.'}
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={sharePhoneEnabled}
+              disabled={savingPrefKey === 'sharePhoneWithHost'}
+              onChange={(e) => handleTogglePreference('sharePhoneWithHost', e.target.checked)}
+              className="w-4 h-4 accent-[#1B365D] cursor-pointer shrink-0"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-4 py-3 cursor-pointer">
+            <div>
+              <span className="text-xs font-semibold text-[#1B365D] block">
+                Email notifications
+              </span>
+              <span className="text-[11px] text-[#4A6B82]">
+                {isHost
+                  ? 'Get emailed about new renter inquiries, viewing requests, and listing status updates.'
+                  : 'Get emailed about viewing responses and new messages.'}
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={emailNotifsEnabled}
+              disabled={savingPrefKey === 'email_notifications'}
+              onChange={(e) => handleTogglePreference('email_notifications', e.target.checked)}
+              className="w-4 h-4 accent-[#1B365D] cursor-pointer shrink-0"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-4 py-3 cursor-pointer">
+            <div>
+              <span className="text-xs font-semibold text-[#1B365D] block">
+                {isHost ? 'Property area & listing alerts' : 'Location access for nearby stays'}
+              </span>
+              <span className="text-[11px] text-[#4A6B82]">
+                {isHost
+                  ? 'Use your selected area to prioritize nearby inquiry and market updates.'
+                  : 'Help prioritize boarding houses close to your selected area.'}
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={locationEnabled}
+              disabled={savingPrefKey === 'allowLocationTracking'}
+              onChange={(e) => handleTogglePreference('allowLocationTracking', e.target.checked)}
+              className="w-4 h-4 accent-[#1B365D] cursor-pointer shrink-0"
+            />
+          </label>
+        </div>
+
         <div className="pt-3 border-t border-[#EAF2F8] flex justify-end">
           <button
+            type="button"
             onClick={() => setShowDeleteModal(true)}
-            className="py-2 px-3.5 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="h-9 px-3.5 text-rose-700 hover:bg-rose-50 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
           >
-            <Trash2 className="w-3.5 h-3.5 text-red-600" />
+            <Trash2 className="w-3.5 h-3.5" />
             <span>Delete Profile</span>
           </button>
         </div>
       </div>
 
-      {/* Success Feedback Toast */}
-      {actionSuccessToast && (
-        <div className="p-4 bg-emerald-50 border border-emerald-300 rounded-3xl text-xs font-bold text-emerald-900 shadow-xs flex items-center justify-between gap-3 animate-in fade-in">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>{actionSuccessToast}</span>
-          </div>
-          <button
-            onClick={() => setActionSuccessToast(null)}
-            className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Renter Inquiries & Scheduled Viewings */}
-      <div className="bg-white p-5 rounded-3xl border border-[#CFDEEA] shadow-xs space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <MessageSquare className="w-4 h-4 text-[#4682B4]" />
-            <h3 className="font-extrabold text-sm text-[#1B365D]">Your Viewing Requests &amp; Inquiries</h3>
-          </div>
-          <button
-            type="button"
-            onClick={reloadInquiries}
-            className="p-1.5 hover:bg-[#F6F9FB] text-[#4A6B82] rounded-xl transition cursor-pointer"
-            title="Refresh inquiries"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        {/* Notifications Alert Banner for Renter */}
-        {unreadRenterNotifs.length > 0 && (
-          <div className="p-4 bg-emerald-50 border border-emerald-300 rounded-2xl space-y-2.5 shadow-2xs">
+      {/* Notifications Section (Hosts & Renters) */}
+      {(isHost || currentUser.role === 'renter') && (
+        <div
+          id="profile-notifications"
+          ref={notificationsRef}
+          className="bg-white p-5 sm:p-6 rounded-2xl border border-[#CFDEEA] shadow-xs space-y-4 scroll-mt-20"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <span className="text-base animate-bounce">🎉</span>
-              <h4 className="font-extrabold text-xs text-emerald-950 uppercase tracking-wide">
-                Host Confirmed Your Stay!
-              </h4>
+              <Bell className="w-4 h-4 text-[#4682B4]" />
+              <h3 className="font-bold text-sm text-[#1B365D]">Notifications</h3>
+              {notifications.filter((n) => !n.isRead).length > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-bold">
+                  {notifications.filter((n) => !n.isRead).length} unread
+                </span>
+              )}
             </div>
-            <div className="space-y-2">
-              {unreadRenterNotifs.map(notifInq => (
-                <div key={notifInq.id} className="p-3 bg-white rounded-xl border border-emerald-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 text-xs">
-                  <div>
-                    <span className="font-bold text-[#1B365D] block">{notifInq.listingTitle}</span>
-                    <p className="text-emerald-800 leading-snug">{notifInq.renterNotificationMessage}</p>
+            <div className="flex items-center gap-2">
+              {notifications.some((n) => !n.isRead) && (
+                <button
+                  type="button"
+                  onClick={handleMarkAllNotificationsRead}
+                  disabled={markingAllRead}
+                  className="h-8 px-3 bg-[#F6F9FB] hover:bg-[#EAF2F8] border border-[#CFDEEA] text-[#1B365D] rounded-lg text-[11px] font-semibold transition cursor-pointer disabled:opacity-60"
+                >
+                  {markingAllRead ? 'Marking...' : 'Mark all read'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={reloadNotifications}
+                disabled={isLoadingNotifications}
+                className="p-1.5 hover:bg-[#F6F9FB] text-[#4A6B82] rounded-lg transition cursor-pointer"
+                title="Refresh notifications"
+                aria-label="Refresh notifications"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingNotifications ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+          </div>
+
+          {notifications.length === 0 ? (
+            <div className="p-6 bg-[#F6F9FB] rounded-xl border border-[#EAF2F8] text-center space-y-1.5">
+              <Bell className="w-5 h-5 text-[#8C9E92] mx-auto" />
+              <p className="text-xs font-semibold text-[#1B365D]">You are all caught up</p>
+              <p className="text-[11px] text-[#4A6B82]">
+                {isHost
+                  ? 'Property approvals, viewing requests, and host alerts will appear here.'
+                  : 'Viewing updates, host replies, and alerts will appear here.'}
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-[#EAF2F8]">
+              {notifications.map((notif) => (
+                <div
+                  key={notif.id}
+                  className={`py-3.5 flex items-start justify-between gap-3 transition-colors ${
+                    notif.isRead ? '' : 'bg-[#EAF2F8]/40 -mx-2 px-2 rounded-xl'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <span
+                      className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${
+                        notif.isRead ? 'bg-slate-300' : 'bg-[#4682B4]'
+                      }`}
+                    />
+                    <div className="min-w-0 space-y-0.5">
+                      <p className={`text-xs ${notif.isRead ? 'font-semibold text-[#1B365D]' : 'font-bold text-[#1B365D]'}`}>
+                        {notif.title}
+                      </p>
+                      <p className="text-xs text-[#4A6B82] leading-relaxed">{notif.message}</p>
+                      <p className="text-[10px] text-[#8C9E92]">
+                        {notif.category.replace(/_/g, ' ')} · {formatReadableDate(notif.createdAt)}
+                      </p>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleDismissRenterNotif(notifInq.id)}
-                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs transition cursor-pointer shrink-0 shadow-2xs"
-                  >
-                    Got It / Mark as Read
-                  </button>
+                  {!notif.isRead && (
+                    <button
+                      type="button"
+                      onClick={() => handleMarkNotificationRead(notif.id)}
+                      className="h-7 px-2.5 bg-white hover:bg-[#EAF2F8] border border-[#CFDEEA] text-[#1B365D] rounded-lg text-[10px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer transition"
+                      title="Mark as read"
+                    >
+                      <Check className="w-3 h-3 text-[#4682B4]" />
+                      <span>Read</span>
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
+          )}
+        </div>
+      )}
+
+      {/* Renter Viewing Requests & Inquiries Section */}
+      {!isHost && (
+        <div className="bg-white p-5 rounded-2xl border border-[#CFDEEA] shadow-xs space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <MessageSquare className="w-4 h-4 text-[#4682B4]" />
+              <h3 className="font-bold text-sm text-[#1B365D]">Your Viewing Requests &amp; Inquiries</h3>
+            </div>
+            <button
+              type="button"
+              onClick={reloadInquiries}
+              disabled={isSyncing}
+              className="p-1.5 hover:bg-[#F6F9FB] text-[#4A6B82] rounded-lg transition cursor-pointer"
+              title="Refresh inquiries"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+            </button>
           </div>
-        )}
 
-        {/* Organized Segments: Confirmed, Scheduled Viewing, Direct Message, Cancel */}
-        {(() => {
-          const confirmedInquiries = inquiries.filter(i => i.status === 'stay_confirmed');
-          const scheduledInquiries = inquiries.filter(i => i.type === 'schedule_viewing' && i.status !== 'stay_confirmed' && i.status !== 'cancelled_by_renter' && i.status !== 'declined');
-          const directMessageInquiries = inquiries.filter(i => i.type !== 'schedule_viewing' && i.status !== 'stay_confirmed' && i.status !== 'cancelled_by_renter' && i.status !== 'declined');
-          const cancelledInquiries = inquiries.filter(i => i.status === 'cancelled_by_renter' || i.status === 'declined');
-
-          return (
-            <div className="bg-[#F6F9FB] p-1.5 rounded-2xl border border-[#CFDEEA]">
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
-                {/* All Segment */}
-                <button
-                  type="button"
-                  onClick={() => setInquirySegment('all')}
-                  className={`py-2 px-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                    inquirySegment === 'all'
-                      ? 'bg-[#1B365D] text-white shadow-xs'
-                      : 'text-[#4A6B82] hover:bg-white'
-                  }`}
-                >
-                  <span>All</span>
-                  <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
-                    inquirySegment === 'all' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
-                  }`}>
-                    {inquiries.length}
-                  </span>
-                </button>
-
-                {/* Confirmed Segment */}
-                <button
-                  type="button"
-                  onClick={() => setInquirySegment('confirmed')}
-                  className={`py-2 px-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                    inquirySegment === 'confirmed'
-                      ? 'bg-emerald-600 text-white shadow-xs'
-                      : 'text-[#4A6B82] hover:bg-emerald-50 hover:text-emerald-800'
-                  }`}
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                  <span>Confirmed</span>
-                  <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
-                    inquirySegment === 'confirmed' ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-800'
-                  }`}>
-                    {confirmedInquiries.length}
-                  </span>
-                </button>
-
-                {/* Scheduled Viewing Segment */}
-                <button
-                  type="button"
-                  onClick={() => setInquirySegment('scheduled')}
-                  className={`py-2 px-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                    inquirySegment === 'scheduled'
-                      ? 'bg-[#4682B4] text-white shadow-xs'
-                      : 'text-[#4A6B82] hover:bg-sky-50 hover:text-sky-800'
-                  }`}
-                >
-                  <Calendar className="w-3.5 h-3.5 text-sky-500" />
-                  <span className="truncate">Scheduled Viewing</span>
-                  <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
-                    inquirySegment === 'scheduled' ? 'bg-white/20 text-white' : 'bg-sky-100 text-sky-800'
-                  }`}>
-                    {scheduledInquiries.length}
-                  </span>
-                </button>
-
-                {/* Direct Message Segment */}
-                <button
-                  type="button"
-                  onClick={() => setInquirySegment('direct_message')}
-                  className={`py-2 px-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                    inquirySegment === 'direct_message'
-                      ? 'bg-indigo-600 text-white shadow-xs'
-                      : 'text-[#4A6B82] hover:bg-indigo-50 hover:text-indigo-800'
-                  }`}
-                >
-                  <MessageSquare className="w-3.5 h-3.5 text-indigo-500" />
-                  <span className="truncate">Direct Message</span>
-                  <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
-                    inquirySegment === 'direct_message' ? 'bg-white/20 text-white' : 'bg-indigo-100 text-indigo-800'
-                  }`}>
-                    {directMessageInquiries.length}
-                  </span>
-                </button>
-
-                {/* Cancel Segment */}
-                <button
-                  type="button"
-                  onClick={() => setInquirySegment('cancel')}
-                  className={`py-2 px-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                    inquirySegment === 'cancel'
-                      ? 'bg-rose-600 text-white shadow-xs'
-                      : 'text-[#4A6B82] hover:bg-rose-50 hover:text-rose-800'
-                  }`}
-                >
-                  <AlertCircle className="w-3.5 h-3.5 text-rose-500" />
-                  <span>Cancel</span>
-                  <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
-                    inquirySegment === 'cancel' ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-800'
-                  }`}>
-                    {cancelledInquiries.length}
-                  </span>
-                </button>
+          {unreadRenterNotifs.length > 0 && (
+            <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl space-y-2.5">
+              <h4 className="font-bold text-xs text-emerald-950 uppercase tracking-wide">
+                Host Confirmed Your Stay
+              </h4>
+              <div className="space-y-2">
+                {unreadRenterNotifs.map((notifInq) => (
+                  <div
+                    key={notifInq.id}
+                    className="p-3 bg-white rounded-lg border border-emerald-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 text-xs"
+                  >
+                    <div>
+                      <span className="font-bold text-[#1B365D] block">{notifInq.listingTitle}</span>
+                      <p className="text-emerald-800 leading-snug">{notifInq.renterNotificationMessage}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDismissRenterNotif(notifInq.id)}
+                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-xs transition cursor-pointer shrink-0"
+                    >
+                      Mark as Read
+                    </button>
+                  </div>
+                ))}
               </div>
             </div>
-          );
-        })()}
+          )}
 
-        {inquiries.length === 0 ? (
-          <div className="p-6 text-center text-xs text-[#4A6B82] bg-[#F6F9FB] rounded-2xl border border-[#EAF2F8]">
-            No viewing requests sent yet. Swipe through boarding houses on Home to inquire directly with verified hosts.
-          </div>
-        ) : (
-          (() => {
-            const displayed = inquiries.filter(inq => {
-              if (inquirySegment === 'confirmed') return inq.status === 'stay_confirmed';
-              if (inquirySegment === 'scheduled') return inq.type === 'schedule_viewing' && inq.status !== 'stay_confirmed' && inq.status !== 'cancelled_by_renter' && inq.status !== 'declined';
-              if (inquirySegment === 'direct_message') return inq.type !== 'schedule_viewing' && inq.status !== 'stay_confirmed' && inq.status !== 'cancelled_by_renter' && inq.status !== 'declined';
-              if (inquirySegment === 'cancel') return inq.status === 'cancelled_by_renter' || inq.status === 'declined';
-              return true;
-            });
+          {(() => {
+            const confirmedInquiries = inquiries.filter((i) => i.status === 'stay_confirmed');
+            const scheduledInquiries = inquiries.filter(
+              (i) =>
+                i.type === 'schedule_viewing' &&
+                i.status !== 'stay_confirmed' &&
+                i.status !== 'cancelled_by_renter' &&
+                i.status !== 'declined'
+            );
+            const directMessageInquiries = inquiries.filter(
+              (i) =>
+                i.type !== 'schedule_viewing' &&
+                i.status !== 'stay_confirmed' &&
+                i.status !== 'cancelled_by_renter' &&
+                i.status !== 'declined'
+            );
+            const cancelledInquiries = inquiries.filter(
+              (i) => i.status === 'cancelled_by_renter' || i.status === 'declined'
+            );
 
-            if (displayed.length === 0) {
-              return (
-                <div className="p-6 bg-[#F6F9FB] rounded-2xl border border-[#CFDEEA] text-center text-xs text-[#4A6B82] space-y-1">
-                  <p className="font-semibold">No requests found in this segment ({inquirySegment.replace('_', ' ')}).</p>
-                  <p className="text-[11px] text-slate-400">Select "All" to view all your sent viewing appointments and messages.</p>
-                </div>
-              );
-            }
+            const segments: { key: InquirySegment; label: string; count: number }[] = [
+              { key: 'all', label: 'All', count: inquiries.length },
+              { key: 'confirmed', label: 'Confirmed', count: confirmedInquiries.length },
+              { key: 'scheduled', label: 'Viewing', count: scheduledInquiries.length },
+              { key: 'direct_message', label: 'Messages', count: directMessageInquiries.length },
+              { key: 'cancel', label: 'Cancelled', count: cancelledInquiries.length },
+            ];
 
             return (
-              <div className="space-y-3">
-                {displayed.map((inq) => {
-                  const isConfirmed = inq.status === 'stay_confirmed';
-                  const isDeclined = inq.status === 'declined';
-                  const isCancelled = inq.status === 'cancelled_by_renter';
-                  const isViewing = inq.type === 'schedule_viewing';
+              <div className="bg-[#F6F9FB] p-1 rounded-xl border border-[#EAF2F8] grid grid-cols-2 sm:grid-cols-5 gap-1">
+                {segments.map((seg) => (
+                  <button
+                    key={seg.key}
+                    type="button"
+                    onClick={() => setInquirySegment(seg.key)}
+                    className={`py-2 px-2 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                      inquirySegment === seg.key
+                        ? 'bg-white text-[#1B365D] shadow-xs border border-[#CFDEEA]'
+                        : 'text-[#4A6B82] hover:text-[#1B365D]'
+                    }`}
+                  >
+                    <span>{seg.label}</span>
+                    <span className="text-[11px] text-[#8C9E92]">{seg.count}</span>
+                  </button>
+                ))}
+              </div>
+            );
+          })()}
 
+          {inquiries.length === 0 ? (
+            <div className="p-6 text-center text-xs text-[#4A6B82] bg-[#F6F9FB] rounded-xl border border-[#EAF2F8]">
+              No viewing requests sent yet. Browse properties on Home to schedule a viewing.
+            </div>
+          ) : (
+            (() => {
+              const displayed = inquiries.filter((inq) => {
+                if (inquirySegment === 'confirmed') return inq.status === 'stay_confirmed';
+                if (inquirySegment === 'scheduled')
                   return (
-                    <div 
-                      key={inq.id}
-                      className={`p-4 rounded-3xl border bg-white shadow-2xs hover:shadow-xs transition-all space-y-3 text-xs ${
-                        isConfirmed 
-                          ? 'border-emerald-300 border-l-4 border-l-emerald-500' 
-                          : isDeclined || isCancelled
-                          ? 'border-rose-200 border-l-4 border-l-rose-400'
-                          : isViewing
-                          ? 'border-sky-300 border-l-4 border-l-[#4682B4]'
-                          : 'border-[#CFDEEA] border-l-4 border-l-indigo-500'
-                      }`}
-                    >
-                      {/* Top status & date row */}
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {isConfirmed ? (
-                            <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 flex items-center gap-1">
-                              <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                              <span>Stay Confirmed (Bed Reserved)</span>
-                            </span>
-                          ) : isDeclined || isCancelled ? (
-                            <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-900 border border-rose-300 flex items-center gap-1">
-                              <AlertCircle className="w-3 h-3 text-rose-600" />
-                              <span>{isDeclined ? 'Declined by You' : 'Cancelled'}</span>
-                            </span>
-                          ) : isViewing ? (
-                            <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-sky-100 text-[#1B365D] border border-sky-300 flex items-center gap-1">
-                              <Calendar className="w-3 h-3 text-[#4682B4]" />
-                              <span>Scheduled Viewing</span>
-                            </span>
-                          ) : (
-                            <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-900 border border-indigo-200 flex items-center gap-1">
-                              <MessageSquare className="w-3 h-3 text-indigo-600" />
-                              <span>Direct Message</span>
-                            </span>
-                          )}
+                    inq.type === 'schedule_viewing' &&
+                    inq.status !== 'stay_confirmed' &&
+                    inq.status !== 'cancelled_by_renter' &&
+                    inq.status !== 'declined'
+                  );
+                if (inquirySegment === 'direct_message')
+                  return (
+                    inq.type !== 'schedule_viewing' &&
+                    inq.status !== 'stay_confirmed' &&
+                    inq.status !== 'cancelled_by_renter' &&
+                    inq.status !== 'declined'
+                  );
+                if (inquirySegment === 'cancel')
+                  return inq.status === 'cancelled_by_renter' || inq.status === 'declined';
+                return true;
+              });
 
-                          {inq.hostReply && (
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
-                              ✓ Host Replied
-                            </span>
-                          )}
+              if (displayed.length === 0) {
+                return (
+                  <div className="p-6 bg-[#F6F9FB] rounded-xl border border-[#EAF2F8] text-center text-xs text-[#4A6B82]">
+                    No requests in this filter. Select All to see your viewing requests.
+                  </div>
+                );
+              }
+
+              return (
+                <div className="space-y-3">
+                  {displayed.map((inq) => {
+                    const isConfirmed = inq.status === 'stay_confirmed';
+                    const isDeclined = inq.status === 'declined';
+                    const isCancelled = inq.status === 'cancelled_by_renter';
+                    const isViewing = inq.type === 'schedule_viewing';
+
+                    return (
+                      <div
+                        key={inq.id}
+                        className={`p-4 rounded-xl border bg-white space-y-2.5 text-xs ${
+                          isConfirmed
+                            ? 'border-emerald-200 border-l-4 border-l-emerald-500'
+                            : isDeclined || isCancelled
+                            ? 'border-rose-200 border-l-4 border-l-rose-400'
+                            : isViewing
+                            ? 'border-[#CFDEEA] border-l-4 border-l-[#4682B4]'
+                            : 'border-[#CFDEEA] border-l-4 border-l-indigo-500'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-[11px] font-bold text-[#1B365D]">
+                            {isConfirmed
+                              ? 'Stay Confirmed'
+                              : isDeclined
+                              ? 'Declined by You'
+                              : isCancelled
+                              ? 'Cancelled'
+                              : isViewing
+                              ? 'Scheduled Viewing'
+                              : 'Direct Message'}
+                            {inq.hostReply ? ' · Host replied' : ''}
+                          </span>
+                          <span className="text-[11px] text-[#8C9E92]">
+                            {new Date(inq.createdAt).toLocaleDateString(undefined, {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
                         </div>
 
-                        <span className="text-[10px] text-[#8C9E92]">
-                          {new Date(inq.createdAt).toLocaleDateString(undefined, {
-                            month: 'short',
-                            day: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit'
-                          })}
-                        </span>
-                      </div>
-
-                      {/* Property Info Row */}
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-0.5">
-                        <div>
-                          <div className="flex items-center gap-1.5 font-extrabold text-sm text-[#1B365D]">
-                            <MapPin className="w-3.5 h-3.5 text-[#4682B4] shrink-0" />
-                            <span>{inq.listingTitle}</span>
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div>
+                            <div className="flex items-center gap-1.5 font-bold text-sm text-[#1B365D]">
+                              <MapPin className="w-3.5 h-3.5 text-[#4682B4] shrink-0" />
+                              <span>{inq.listingTitle}</span>
+                            </div>
+                            {inq.listingAddress && (
+                              <p className="text-[#4A6B82] text-[11px] pl-5 mt-0.5">{inq.listingAddress}</p>
+                            )}
                           </div>
-                          {inq.listingAddress && (
-                            <p className="text-[#4A6B82] text-[11px] pl-5 mt-0.5">{inq.listingAddress}</p>
-                          )}
+                          <div className="flex items-center gap-2 flex-wrap text-[11px] text-[#4A6B82]">
+                            {inq.preferredViewingDate && (
+                              <span className="inline-flex items-center gap-1">
+                                <Calendar className="w-3 h-3 text-[#4682B4]" />
+                                <span>
+                                  {inq.preferredViewingDate}
+                                  {inq.preferredViewingTime ? ` at ${inq.preferredViewingTime}` : ''}
+                                </span>
+                              </span>
+                            )}
+                            {inq.roomName && isConfirmed && (
+                              <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                                <Bed className="w-3 h-3" />
+                                <span>{inq.roomName}</span>
+                              </span>
+                            )}
+                          </div>
                         </div>
 
-                        {/* Viewing / Room Context Chips */}
-                        <div className="flex items-center sm:justify-end gap-1.5 flex-wrap">
-                          {inq.preferredViewingDate && (
-                            <span className="text-[10px] font-semibold text-[#4682B4] bg-[#EAF2F8] px-2 py-0.5 rounded-lg border border-[#CFDEEA] flex items-center gap-1">
-                              <Calendar className="w-3 h-3" />
-                              <span>{inq.preferredViewingDate} {inq.preferredViewingTime ? `at ${inq.preferredViewingTime}` : ''}</span>
-                            </span>
-                          )}
-                          {inq.roomName && isConfirmed && (
-                            <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-lg border border-emerald-200 flex items-center gap-1">
-                              <Bed className="w-3 h-3" />
-                              <span>{inq.roomName}</span>
-                            </span>
-                          )}
-                        </div>
-                      </div>
+                        {(isViewing || isConfirmed) && !isDeclined && !isCancelled && (
+                          <VisitDayChecklist inquiryId={inq.id} />
+                        )}
 
-                      {/* Actions & Clickable Message Icon Row */}
-                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
-                        {/* Clickable Message Icon Button (Requirement 2) */}
-                        <button
-                          type="button"
-                          onClick={() => setActiveMessageInquiry(inq)}
-                          className="inline-flex items-center gap-2 py-1.5 px-3 rounded-xl bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#1B365D] border border-[#CFDEEA] hover:border-[#4682B4] font-bold text-xs transition cursor-pointer group shadow-2xs"
-                          title="Click to view message and host reply"
-                          aria-label={`View message for ${inq.listingTitle}`}
-                        >
-                          <MessageSquare className="w-4 h-4 text-[#4682B4] group-hover:scale-110 transition-transform" />
-                          <span>View Message</span>
-                          {inq.hostReply ? (
-                            <span className="w-2 h-2 rounded-full bg-emerald-500" title="Host replied" />
-                          ) : (
-                            <span className="w-2 h-2 rounded-full bg-slate-300" title="Sent to host" />
-                          )}
-                        </button>
+                        <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => setActiveMessageInquiry(inq)}
+                            className="inline-flex items-center gap-1.5 py-1.5 px-3 rounded-lg bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#1B365D] border border-[#CFDEEA] font-semibold text-xs transition cursor-pointer"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5 text-[#4682B4]" />
+                            <span>View Message</span>
+                          </button>
 
-                        {/* Renter Actions: Cancel or Change */}
-                        <div className="flex items-center gap-2">
-                          {isConfirmed ? (
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => handleOpenUpdateRequest(inq, 'inquire_again')}
-                                className="py-1 px-2.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-[11px] font-bold transition cursor-pointer"
-                              >
-                                Change to Inquiry
-                              </button>
+                          <div className="flex items-center gap-2">
+                            {isConfirmed ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenUpdateRequest(inq, 'inquire_again')}
+                                  className="py-1 px-2.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-[11px] font-semibold transition cursor-pointer"
+                                >
+                                  Change to Inquiry
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenUpdateRequest(inq, 'decline')}
+                                  className="py-1 px-2.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded-lg text-[11px] font-semibold transition cursor-pointer"
+                                >
+                                  Decline Stay
+                                </button>
+                              </>
+                            ) : !isDeclined && !isCancelled ? (
                               <button
                                 type="button"
                                 onClick={() => handleOpenUpdateRequest(inq, 'decline')}
-                                className="py-1 px-2.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 rounded-xl text-[11px] font-bold transition cursor-pointer"
+                                className="py-1 px-2.5 text-[#4A6B82] hover:text-rose-700 text-[11px] font-semibold transition cursor-pointer"
                               >
-                                Decline Stay
+                                Cancel Request
                               </button>
-                            </div>
-                          ) : !isDeclined && !isCancelled ? (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenUpdateRequest(inq, 'decline')}
-                              className="py-1 px-3 text-[#4A6B82] hover:text-rose-700 text-[11px] font-semibold transition cursor-pointer"
-                            >
-                              Cancel Request
-                            </button>
-                          ) : (
-                            <span className="text-[10px] text-slate-400 italic">Closed</span>
-                          )}
+                            ) : (
+                              <span className="text-[11px] text-slate-400">Closed</span>
+                            )}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
-            );
-          })()
-        )}
-
-        {/* Dedicated Message Viewer Modal (Opens when message icon is clicked) */}
-        <InquiryMessageModal
-          isOpen={!!activeMessageInquiry}
-          inquiry={activeMessageInquiry}
-          isHost={false}
-          onClose={() => setActiveMessageInquiry(null)}
-          onCancelRequest={(inq, action) => handleOpenUpdateRequest(inq, action === 'inquire_again' ? 'inquire_again' : 'decline')}
-        />
-      </div>
-
-      {/* Renter Update Request Modal (Decline Stay or Change to Inquiry) */}
-      {activeUpdatingInq && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-[#CFDEEA] animate-in zoom-in-95 duration-200">
-            <div className="flex items-center justify-between border-b border-[#EAF2F8] pb-3">
-              <div className="flex items-center gap-2">
-                {updateType === 'decline' ? (
-                  <div className="w-8 h-8 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center">
-                    <X className="w-4 h-4" />
-                  </div>
-                ) : (
-                  <div className="w-8 h-8 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center">
-                    <MessageSquare className="w-4 h-4" />
-                  </div>
-                )}
-                <div>
-                  <h3 className="text-sm font-extrabold text-[#1B365D]">
-                    {updateType === 'decline' ? 'Decline Confirmed Stay' : 'Change to General Inquiry'}
-                  </h3>
-                  <span className="text-[11px] text-[#4A6B82] block">
-                    {activeUpdatingInq.listingTitle}
-                  </span>
+                    );
+                  })}
                 </div>
+              );
+            })()
+          )}
+
+          <InquiryMessageModal
+            isOpen={!!activeMessageInquiry}
+            inquiry={activeMessageInquiry}
+            isHost={false}
+            currentUserId={liveUser.id}
+            onClose={() => setActiveMessageInquiry(null)}
+            onCancelRequest={(inq, action) =>
+              handleOpenUpdateRequest(inq, action === 'inquire_again' ? 'inquire_again' : 'decline')
+            }
+          />
+        </div>
+      )}
+
+      {/* Update Request Modal */}
+      {activeUpdatingInq && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-6 space-y-4 shadow-2xl border border-[#CFDEEA] my-auto">
+            <div className="flex items-center justify-between border-b border-[#EAF2F8] pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-[#1B365D]">
+                  {updateType === 'decline' ? 'Decline Confirmed Stay' : 'Change to General Inquiry'}
+                </h3>
+                <span className="text-[11px] text-[#4A6B82] block">{activeUpdatingInq.listingTitle}</span>
               </div>
               <button
                 type="button"
                 onClick={() => setActiveUpdatingInq(null)}
-                className="p-1 text-[#8C9E92] hover:text-[#1B365D] rounded-lg transition cursor-pointer"
+                className="p-1 text-[#8C9E92] hover:text-[#1B365D] rounded-lg cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Explanation Notice */}
-            <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-900 space-y-1">
-              <span className="font-extrabold block text-amber-950">
-                ⚠️ What happens next:
-              </span>
-              <p className="leading-relaxed">
-                The host will be notified immediately. 
-                {activeUpdatingInq.bedDeducted && (
-                  <strong className="text-amber-950 block mt-0.5">
-                    ✓ The 1 bed currently reserved in {activeUpdatingInq.roomName || 'your room'} will be made available again for other boarders!
-                  </strong>
-                )}
-              </p>
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
+              The host will be notified immediately.
+              {activeUpdatingInq.bedDeducted && (
+                <strong className="block mt-1">
+                  The reserved bed in {activeUpdatingInq.roomName || 'your room'} will be released.
+                </strong>
+              )}
             </div>
 
-            {/* If Declining: Reason selection */}
             {updateType === 'decline' ? (
               <div className="space-y-2.5">
-                <label className="block text-xs font-bold text-[#1B365D]">
-                  Select reason for declining:
-                </label>
+                <label className="block text-xs font-bold text-[#1B365D]">Select a reason:</label>
                 <div className="space-y-1.5">
                   {[
                     'Found another boarding house',
@@ -824,9 +1380,9 @@ export const ProfileView: React.FC<Props> = ({
                     'Budget / financial adjustment',
                     'Other reason',
                   ].map((preset) => (
-                    <label 
+                    <label
                       key={preset}
-                      className="flex items-center gap-2 p-2 rounded-xl border border-[#CFDEEA] hover:bg-[#F6F9FB] cursor-pointer text-xs text-[#1B365D] font-medium"
+                      className="flex items-center gap-2 p-2 rounded-lg border border-[#CFDEEA] hover:bg-[#F6F9FB] cursor-pointer text-xs text-[#1B365D]"
                     >
                       <input
                         type="radio"
@@ -834,61 +1390,48 @@ export const ProfileView: React.FC<Props> = ({
                         value={preset}
                         checked={declineReasonPreset === preset}
                         onChange={() => setDeclineReasonPreset(preset)}
-                        className="accent-[#4682B4]"
+                        className="accent-[#1B365D]"
                       />
                       <span>{preset}</span>
                     </label>
                   ))}
                 </div>
-
-                <div className="space-y-1 pt-1">
-                  <label className="block text-[11px] font-bold text-[#4A6B82]">
-                    Optional message or notes for the host:
-                  </label>
-                  <textarea
-                    rows={2}
-                    placeholder="e.g. Thank you for accommodating me, but I found a place closer to my school..."
-                    value={customReasonNote}
-                    onChange={(e) => setCustomReasonNote(e.target.value)}
-                    className="w-full text-xs p-2.5 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl focus:outline-hidden focus:border-[#4682B4]"
-                  />
-                </div>
-              </div>
-            ) : (
-              /* If Changing to Inquiry */
-              <div className="space-y-2">
-                <label className="block text-xs font-bold text-[#1B365D]">
-                  What question would you like to ask the host?
-                </label>
                 <textarea
-                  rows={3}
-                  placeholder="e.g. Hello host! I am still inquiring about the curfew hours and WiFi line before finalizing my decision..."
+                  rows={2}
+                  placeholder="Optional note for the host..."
                   value={customReasonNote}
                   onChange={(e) => setCustomReasonNote(e.target.value)}
-                  className="w-full text-xs p-2.5 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl focus:outline-hidden focus:border-[#4682B4]"
+                  className="w-full text-xs p-2.5 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl focus:outline-hidden focus:border-[#1B365D]"
                 />
               </div>
+            ) : (
+              <textarea
+                rows={3}
+                placeholder="Ask the host a question before finalizing..."
+                value={customReasonNote}
+                onChange={(e) => setCustomReasonNote(e.target.value)}
+                className="w-full text-xs p-2.5 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl focus:outline-hidden focus:border-[#1B365D]"
+              />
             )}
 
-            {/* Action Buttons */}
             <div className="flex items-center gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setActiveUpdatingInq(null)}
-                className="flex-1 py-2.5 px-4 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-bold transition cursor-pointer"
+                className="flex-1 h-10 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={handleExecuteUpdateRequest}
-                className={`flex-1 py-2.5 px-4 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer ${
+                className={`flex-1 h-10 text-white rounded-xl text-xs font-bold transition cursor-pointer ${
                   updateType === 'decline'
                     ? 'bg-rose-600 hover:bg-rose-700'
                     : 'bg-[#1B365D] hover:bg-[#132846]'
                 }`}
               >
-                {updateType === 'decline' ? 'Confirm Decline & Release Bed' : 'Update to Inquiry'}
+                {updateType === 'decline' ? 'Confirm Decline' : 'Update to Inquiry'}
               </button>
             </div>
           </div>
@@ -898,34 +1441,73 @@ export const ProfileView: React.FC<Props> = ({
       {/* Edit Profile Modal */}
       <EditProfileModal
         isOpen={isEditModalOpen}
-        currentUser={currentUser}
+        currentUser={liveUser}
         onClose={() => setIsEditModalOpen(false)}
         onSave={handleSaveProfileRevisions}
       />
 
       {/* Delete Confirmation Modal */}
       {showDeleteModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-6 space-y-4 shadow-2xl border border-red-200 text-center animate-in zoom-in-95 duration-200">
-            <div className="w-12 h-12 rounded-2xl bg-red-100 text-red-600 flex items-center justify-center mx-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl max-w-sm w-full max-h-[90dvh] overflow-y-auto p-6 space-y-4 shadow-2xl border border-rose-200 text-center my-auto">
+            <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
               <AlertTriangle className="w-6 h-6" />
             </div>
-            <h3 className="text-base font-extrabold text-[#1B365D]">Delete Renter Profile?</h3>
+            <h3 className="text-base font-bold text-[#1B365D]">
+              Delete {isHost ? 'Host' : 'Renter'} Profile?
+            </h3>
             <p className="text-xs text-[#4A6B82] leading-relaxed">
-              This will wipe your profile data, inquiry history, and saved properties. You will return to the guest splash screen.
+              This removes your profile record and signs you out back to guest mode.
             </p>
             <div className="flex items-center gap-2 pt-2">
               <button
+                type="button"
                 onClick={() => setShowDeleteModal(false)}
-                className="flex-1 py-2.5 px-4 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-bold transition cursor-pointer"
+                className="flex-1 h-10 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer"
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={handleConfirmDelete}
-                className="flex-1 py-2.5 px-4 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+                className="flex-1 h-10 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold transition cursor-pointer"
               >
                 Delete Profile
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Become a Host Confirmation Modal */}
+      {showBecomeHostModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl max-w-sm w-full max-h-[90dvh] overflow-y-auto p-6 space-y-4 shadow-2xl border border-[#CFDEEA] text-center my-auto">
+            <div className="w-12 h-12 rounded-2xl bg-[#EAF2F8] text-[#1B365D] flex items-center justify-center mx-auto">
+              <Building className="w-6 h-6 text-[#4682B4]" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-[#1B365D]">Switch to a Host Account?</h3>
+              <p className="text-xs text-[#4A6B82] mt-1.5 leading-relaxed">
+                Your profile will be upgraded to Host so you can add listings, update room availability, and reply to inquiries.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isUpgradingToHost}
+                onClick={() => setShowBecomeHostModal(false)}
+                className="flex-1 h-10 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isUpgradingToHost}
+                onClick={handleConfirmBecomeHost}
+                className="flex-1 h-10 bg-[#1B365D] hover:bg-[#132846] disabled:opacity-60 text-white rounded-xl text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                {isUpgradingToHost && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{isUpgradingToHost ? 'Switching...' : 'Become a Host'}</span>
               </button>
             </div>
           </div>

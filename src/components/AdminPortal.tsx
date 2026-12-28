@@ -33,16 +33,30 @@ export const AdminPortal: React.FC<Props> = ({
   const [checkDetails, setCheckDetails] = useState(true);
   const [reviewNote, setReviewNote] = useState('');
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [reasonModal, setReasonModal] = useState<{
+    title: string;
+    label: string;
+    confirmText: string;
+    required?: boolean;
+    onConfirm: (reason: string) => void;
+  } | null>(null);
+  const [reasonInput, setReasonInput] = useState('');
+
+  const showError = (msg: string) => {
+    setActionError(msg);
+    setTimeout(() => setActionError(null), 5000);
+  };
 
   const pendingListings = allListings.filter(l => l.status === 'unverified' || l.status === 'pending_verification' || l.status === 'draft');
   const pendingReports = reports.filter(r => r.status === 'pending_review');
 
   const handleOpenReview = (listing: BoardingHouseListing) => {
     setSelectedReviewListing(listing);
-    setCheckIdentity(listing.verifications.hostIdentity || true);
-    setCheckAuth(listing.verifications.authorizationToList || false);
-    setCheckLocation(listing.verifications.propertyLocation || false);
-    setCheckDetails(listing.verifications.listingDetails || false);
+    setCheckIdentity(Boolean(listing.verifications.hostIdentity));
+    setCheckAuth(Boolean(listing.verifications.authorizationToList));
+    setCheckLocation(Boolean(listing.verifications.propertyLocation));
+    setCheckDetails(Boolean(listing.verifications.listingDetails));
     setReviewNote('');
   };
 
@@ -79,28 +93,32 @@ export const AdminPortal: React.FC<Props> = ({
       setTimeout(() => setActionFeedback(null), 4000);
       onRefresh();
     } catch (err: any) {
-      alert(err.message || 'Action failed');
+      showError(err.message || 'Action failed');
     }
   };
 
   const handleResolveReport = (reportId: string, action: 'suspend_listing' | 'dismiss') => {
-    try {
-      const note = prompt(
+    setReasonInput('');
+    setReasonModal({
+      title: action === 'suspend_listing' ? 'Suspend Reported Listing' : 'Dismiss Report',
+      label:
         action === 'suspend_listing'
           ? 'Enter administrative reason for suspending listing:'
-          : 'Enter reason for dismissing report:'
-      );
-      if (note === null) return;
-
-      storageService.resolveReport(reportId, action, note, currentUser);
-      setReports(storageService.getReports(currentUser.role));
-      setAuditLogs(storageService.getAuditLogs(currentUser.role));
-      setActionFeedback(`Report resolved: ${action}`);
-      setTimeout(() => setActionFeedback(null), 3000);
-      onRefresh();
-    } catch (err: any) {
-      alert(err.message || 'Action failed');
-    }
+          : 'Enter reason for dismissing report:',
+      confirmText: action === 'suspend_listing' ? 'Confirm Suspension' : 'Dismiss Report',
+      onConfirm: (note) => {
+        try {
+          storageService.resolveReport(reportId, action, note, currentUser);
+          setReports(storageService.getReports(currentUser.role));
+          setAuditLogs(storageService.getAuditLogs(currentUser.role));
+          setActionFeedback(`Report resolved: ${action.replace(/_/g, ' ')}`);
+          setTimeout(() => setActionFeedback(null), 3000);
+          onRefresh();
+        } catch (err: any) {
+          showError(err.message || 'Action failed');
+        }
+      },
+    });
   };
 
   return (
@@ -128,6 +146,13 @@ export const AdminPortal: React.FC<Props> = ({
         <div className="p-3 bg-[#EAF2F8] border border-[#4682B4] rounded-2xl text-xs text-[#1B365D] font-semibold flex items-center gap-2 animate-in fade-in">
           <CheckCircle2 className="w-4 h-4 text-[#4682B4] shrink-0" />
           <span>{actionFeedback}</span>
+        </div>
+      )}
+
+      {actionError && (
+        <div className="p-3 bg-rose-50 border border-rose-300 rounded-2xl text-xs text-rose-800 font-semibold flex items-center gap-2 animate-in fade-in">
+          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+          <span>{actionError}</span>
         </div>
       )}
 
@@ -270,8 +295,8 @@ export const AdminPortal: React.FC<Props> = ({
 
       {/* Review Modal Dialog */}
       {selectedReviewListing && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-[#CFDEEA] animate-in fade-in zoom-in-95 duration-200 max-h-[92vh] overflow-y-auto space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-[#CFDEEA] animate-in fade-in zoom-in-95 duration-200 max-h-[90dvh] overflow-y-auto space-y-4 my-auto">
             <div className="flex items-center justify-between border-b border-[#EAF2F8] pb-3">
               <div>
                 <span className="text-[10px] font-bold text-[#4682B4] uppercase">Audit Review Form</span>
@@ -493,13 +518,22 @@ export const AdminPortal: React.FC<Props> = ({
                 {listing.status === 'approved' ? (
                   <button
                     onClick={() => {
-                      const reason = prompt('Reason for suspending listing:');
-                      if (reason) {
-                        storageService.adminToggleSuspension(listing.id, true, reason, currentUser);
-                        onRefresh();
-                      }
+                      setReasonInput('');
+                      setReasonModal({
+                        title: `Suspend "${listing.title}"`,
+                        label: 'Reason for suspending listing:',
+                        confirmText: 'Suspend Listing',
+                        required: true,
+                        onConfirm: (reason) => {
+                          if (!reason) return;
+                          storageService.adminToggleSuspension(listing.id, true, reason, currentUser);
+                          setActionFeedback(`Suspended "${listing.title}".`);
+                          setTimeout(() => setActionFeedback(null), 3000);
+                          onRefresh();
+                        },
+                      });
                     }}
-                    className="py-1.5 px-3 bg-red-100 text-red-700 rounded-xl font-bold hover:bg-red-200"
+                    className="py-1.5 px-3 bg-red-100 text-red-700 rounded-xl font-bold hover:bg-red-200 cursor-pointer"
                   >
                     Suspend
                   </button>
@@ -545,6 +579,60 @@ export const AdminPortal: React.FC<Props> = ({
               </div>
             ))}
           </div>
+        </div>
+      )}
+      {/* Inline Reason Modal */}
+      {reasonModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const val = reasonInput.trim();
+              if (reasonModal.required && !val) return;
+              const cb = reasonModal.onConfirm;
+              setReasonModal(null);
+              cb(val);
+            }}
+            className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-6 shadow-2xl border border-[#CFDEEA] space-y-4 text-xs my-auto"
+          >
+            <div className="flex items-center justify-between border-b border-[#EAF2F8] pb-3">
+              <h3 className="font-extrabold text-base text-[#1B365D]">{reasonModal.title}</h3>
+              <button
+                type="button"
+                onClick={() => setReasonModal(null)}
+                className="p-1 text-gray-400 hover:text-gray-700 cursor-pointer"
+              >
+                <XCircle className="w-5 h-5" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#1B365D] mb-1.5">{reasonModal.label}</label>
+              <textarea
+                rows={3}
+                autoFocus
+                required={Boolean(reasonModal.required)}
+                value={reasonInput}
+                onChange={(e) => setReasonInput(e.target.value)}
+                placeholder="Enter note..."
+                className="w-full p-2.5 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl text-xs focus:outline-hidden focus:border-[#4682B4]"
+              />
+            </div>
+            <div className="flex items-center gap-2 pt-2 border-t border-[#EAF2F8]">
+              <button
+                type="button"
+                onClick={() => setReasonModal(null)}
+                className="flex-1 py-2.5 px-3 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl font-bold text-xs cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2.5 px-3 bg-[#1B365D] hover:bg-[#132846] text-white rounded-xl font-bold text-xs cursor-pointer"
+              >
+                {reasonModal.confirmText}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

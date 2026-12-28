@@ -5,11 +5,13 @@ import {
   Wifi, Droplets, Zap, Navigation, Shield, CheckSquare, Square, Home, MapPin,
   Upload, Image, Camera, Loader2, Compass, Trash2, Edit3, ArrowLeft,
   Bell, AlertTriangle, Check, Users, Coins, RefreshCw,
-  Calendar, Phone, Mail
+  Calendar, Phone, Mail, Smartphone
 } from 'lucide-react';
 import { InquiryMessageModal } from './InquiryMessageModal';
-import { BoardingHouseListing, UserProfile, RoomType, Inquiry } from '../types';
+import { HostMessagesPanel } from './HostMessagesPanel';
+import { BoardingHouseListing, UserProfile, RoomType, Inquiry, PropertyType } from '../types';
 import { storageService } from '../services/storage';
+import { PROPERTY_TYPES, normalizePropertyType } from '../utils/propertyTypes';
 import { uploadListingPhoto } from '../services/storageService';
 import { findNearestLandmarkRealtime } from '../services/landmarkService';
 import { verifyPropertyImageWithAi } from '../services/aiImageDetectionService';
@@ -21,11 +23,13 @@ import {
 } from '../utils/visayasLocations';
 import { formatCapitalizedName } from '../utils/nameFormatter';
 import { toFriendlyErrorMessage } from '../utils/friendlyError';
+import { createNotification } from '../services/notificationService';
+import { getMessagesForUser } from '../services/messageService';
 
 interface Props {
   currentUser: UserProfile;
   hostListings: BoardingHouseListing[];
-  initialSubTab?: 'listings' | 'inquiries' | 'create';
+  initialSubTab?: 'listings' | 'inquiries' | 'messages' | 'create';
   editingListing?: BoardingHouseListing | null;
   onClearEditingListing?: () => void;
   onRefresh: () => void;
@@ -55,7 +59,9 @@ export const HostDashboard: React.FC<Props> = ({
   onRefresh,
   onSelectListing,
 }) => {
-  const [activeTab, setActiveTab] = useState<'listings' | 'inquiries' | 'create'>(initialSubTab);
+  const [activeTab, setActiveTab] = useState<'listings' | 'inquiries' | 'messages' | 'create'>(initialSubTab);
+  const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
+  const [updatingAvailabilityId, setUpdatingAvailabilityId] = useState<string | null>(null);
 
   // Sync when initialSubTab changes
   useEffect(() => {
@@ -63,6 +69,21 @@ export const HostDashboard: React.FC<Props> = ({
       setActiveTab(initialSubTab);
     }
   }, [initialSubTab]);
+
+  // Fetch initial unread direct message count for the Messages tab badge
+  useEffect(() => {
+    let cancelled = false;
+    getMessagesForUser(currentUser.id)
+      .then((rows) => {
+        if (!cancelled) {
+          setUnreadMessagesCount(rows.filter((m) => m.receiverId === currentUser.id && !m.isRead).length);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser.id]);
 
   const [inquiries, setInquiries] = useState<Inquiry[]>(() => 
     storageService.getInquiriesForUser(currentUser.id, 'host')
@@ -87,11 +108,21 @@ export const HostDashboard: React.FC<Props> = ({
 
   const [replyTextMap, setReplyTextMap] = useState<Record<string, string>>({});
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showPhotoUrlInput, setShowPhotoUrlInput] = useState(false);
+  const [photoUrlInput, setPhotoUrlInput] = useState('');
+
+  const showError = (message: string) => {
+    setErrorMsg(message);
+    setTimeout(() => setErrorMsg(prev => (prev === message ? null : prev)), 5000);
+  };
 
   // Quick Bed Editor State
   const [editingBedRoomId, setEditingBedRoomId] = useState<string | null>(null);
   const [tempBedValue, setTempBedValue] = useState<number>(0);
   const [isSubmittingDraft, setIsSubmittingDraft] = useState(false);
+  const [submitProgress, setSubmitProgress] = useState(0);
+  const [submitStatusLabel, setSubmitStatusLabel] = useState('');
 
   // Editing Property State (Update Details)
   const [editingListingId, setEditingListingId] = useState<string | null>(null);
@@ -108,6 +139,7 @@ export const HostDashboard: React.FC<Props> = ({
   // REFINED SPECIFIC DRAFT WIZARD FORM STATE
   // =========================================================
   const [draftTitle, setDraftTitle] = useState('');
+  const [draftPropertyType, setDraftPropertyType] = useState<PropertyType>('Boarding House');
   
   // Real-time Cascading Visayas Location Dropdowns
   const visayasProvinces = getVisayasProvinces();
@@ -270,6 +302,7 @@ export const HostDashboard: React.FC<Props> = ({
   const handleStartEditListing = (listing: BoardingHouseListing) => {
     setEditingListingId(listing.id);
     setDraftTitle(listing.title);
+    setDraftPropertyType(normalizePropertyType(listing.propertyType));
     setDraftProvince(listing.province || 'Cebu');
     setDraftCity(listing.city || 'Lapu-Lapu City');
     setDraftBarangay(listing.barangay || 'Pajo');
@@ -333,7 +366,7 @@ export const HostDashboard: React.FC<Props> = ({
       setTimeout(() => setFeedbackMsg(null), 3500);
       onRefresh();
     } catch (err: any) {
-      alert(err.message || 'Failed to delete property');
+      showError(toFriendlyErrorMessage(err?.message || 'Failed to delete property'));
     } finally {
       setIsDeleting(false);
     }
@@ -371,19 +404,14 @@ export const HostDashboard: React.FC<Props> = ({
             setFeedbackMsg(`✓ AI Verified Photo: "${file.name}" added as ${aiCheck.detectedCategory}!`);
             continue;
           }
-        } catch (storageErr) {
-          console.warn('Direct Supabase storage upload notice, using local preview fallback:', storageErr);
+        } catch (storageErr: any) {
+          console.error('Supabase storage upload failed:', storageErr);
+          setAiScanError(
+            toFriendlyErrorMessage(
+              storageErr?.message || `Failed to upload "${file.name}". Please check your connection and try again.`
+            )
+          );
         }
-
-        // Fallback to local Data URL preview
-        const reader = new FileReader();
-        reader.onload = (event) => {
-          if (event.target?.result) {
-            setDraftPhotos((prev) => [...prev, event.target!.result as string]);
-            setFeedbackMsg(`✓ AI Verified Photo: "${file.name}" added as ${aiCheck.detectedCategory}!`);
-          }
-        };
-        reader.readAsDataURL(file);
       }
     } finally {
       setIsUploadingPhotos(false);
@@ -414,11 +442,14 @@ export const HostDashboard: React.FC<Props> = ({
     ]);
   };
 
-  const handleAddPhotoUrl = async () => {
-    const url = prompt('Enter image URL of the house or room:');
-    if (!url || !url.trim()) return;
+  const handleSubmitPhotoUrl = async () => {
+    const trimmed = photoUrlInput.trim();
+    if (!trimmed) return;
+    if (!/^https?:\/\//i.test(trimmed)) {
+      setAiScanError('Please enter a valid http:// or https:// image URL.');
+      return;
+    }
 
-    const trimmed = url.trim();
     setIsUploadingPhotos(true);
     setAiScanError(null);
     setAiScanStatus('AI Scanner is verifying image URL...');
@@ -430,7 +461,11 @@ export const HostDashboard: React.FC<Props> = ({
         return;
       }
       setDraftPhotos((prev) => [...prev, trimmed]);
+      setPhotoUrlInput('');
+      setShowPhotoUrlInput(false);
       setFeedbackMsg(`✓ AI Verified: Image URL accepted as ${aiCheck.detectedCategory}!`);
+    } catch (err: any) {
+      setAiScanError(toFriendlyErrorMessage(err?.message || 'Could not verify the image URL.'));
     } finally {
       setIsUploadingPhotos(false);
       setAiScanStatus(null);
@@ -477,24 +512,48 @@ export const HostDashboard: React.FC<Props> = ({
       setTimeout(() => setFeedbackMsg(null), 3000);
       onRefresh();
     } catch (err: any) {
-      alert(err.message || 'Failed to update beds');
+      showError(toFriendlyErrorMessage(err?.message || 'Failed to update beds'));
     }
   };
 
-  const handleReplyInquiry = (inquiryId: string, customText?: string) => {
+  const handleTogglePropertyFull = async (listing: BoardingHouseListing) => {
+    const isCurrentlyFull = (listing.totalAvailableBeds || 0) <= 0;
+    const markAsFull = !isCurrentlyFull;
+    setUpdatingAvailabilityId(listing.id);
+    try {
+      const updated = await storageService.setPropertyAvailability(listing.id, markAsFull, currentUser);
+      setFeedbackMsg(
+        markAsFull
+          ? `"${updated.title}" is now marked as Already Filled (no available rooms). You can reopen availability anytime.`
+          : `"${updated.title}" is now marked as Available again (${updated.totalAvailableBeds} ${updated.totalAvailableBeds === 1 ? 'bed' : 'beds'} open).`
+      );
+      setTimeout(() => setFeedbackMsg(null), 4500);
+      onRefresh();
+    } catch (err: any) {
+      showError(toFriendlyErrorMessage(err?.message || 'Could not update property availability.'));
+    } finally {
+      setUpdatingAvailabilityId(null);
+    }
+  };
+
+  const handleReplyInquiry = async (inquiryId: string, customText?: string, rethrow = false) => {
     const text = customText !== undefined ? customText : replyTextMap[inquiryId];
     if (!text?.trim()) return;
 
     try {
-      storageService.replyToInquiry(inquiryId, text.trim(), currentUser);
+      const updated = await storageService.replyToInquiry(inquiryId, text.trim(), currentUser);
       const updatedList = storageService.getInquiriesForUser(currentUser.id, 'host');
       setInquiries(updatedList);
-      setActiveMessageInquiry(prev => prev && prev.id === inquiryId ? { ...prev, hostReply: text.trim(), status: 'replied' } : prev);
+      setActiveMessageInquiry(prev => (prev && prev.id === inquiryId ? updated : prev));
       setReplyTextMap(prev => ({ ...prev, [inquiryId]: '' }));
       setFeedbackMsg('Replied to renter successfully!');
       setTimeout(() => setFeedbackMsg(null), 3000);
     } catch (err: any) {
-      alert(err.message || 'Failed to reply');
+      const friendly = toFriendlyErrorMessage(err?.message || 'Failed to reply');
+      showError(friendly);
+      if (rethrow) {
+        throw new Error(friendly);
+      }
     }
   };
 
@@ -509,21 +568,21 @@ export const HostDashboard: React.FC<Props> = ({
     setConfirmingInquiry(inq);
   };
 
-  const handleExecuteConfirmStay = () => {
+  const handleExecuteConfirmStay = async () => {
     if (!confirmingInquiry) return;
 
     try {
       storageService.confirmStay(confirmingInquiry.id, currentUser, selectedConfirmRoomId || undefined);
       if (confirmStayNote.trim()) {
-        storageService.replyToInquiry(confirmingInquiry.id, confirmStayNote.trim(), currentUser);
+        await storageService.replyToInquiry(confirmingInquiry.id, confirmStayNote.trim(), currentUser);
       }
       reloadInquiries();
       onRefresh();
-      setFeedbackMsg(`🎉 Stay confirmed for ${confirmingInquiry.renterName}! 1 bed deducted and renter notified.`);
+      setFeedbackMsg(`Stay confirmed for ${confirmingInquiry.renterName}! 1 bed deducted and renter notified.`);
       setTimeout(() => setFeedbackMsg(null), 5000);
       setConfirmingInquiry(null);
     } catch (err: any) {
-      alert(err.message || 'Failed to confirm stay');
+      showError(toFriendlyErrorMessage(err?.message || 'Failed to confirm stay'));
     }
   };
 
@@ -538,6 +597,7 @@ export const HostDashboard: React.FC<Props> = ({
 
   const handleFillSampleData = () => {
     setDraftTitle('Sunrise Mactan Bedspace & Dorm');
+    setDraftPropertyType('Boarding House');
     setDraftProvince('Cebu');
     setDraftCity('Lapu-Lapu City');
     setDraftBarangay('Pajo');
@@ -579,7 +639,7 @@ export const HostDashboard: React.FC<Props> = ({
     const finalBarangay = isCustomBarangay ? customBarangayInput.trim() : draftBarangay;
 
     if (!draftTitle.trim() || !finalBarangay || !draftExactAddress.trim()) {
-      alert('Please fill out the property name, barangay, and exact address for verification.');
+      showError('Please fill out the property name, barangay, and exact address for verification.');
       return;
     }
 
@@ -689,13 +749,18 @@ export const HostDashboard: React.FC<Props> = ({
     const coords = getCoordinatesForCity(draftProvince, draftCity);
 
     setIsSubmittingDraft(true);
+    setSubmitProgress(20);
+    setSubmitStatusLabel('Preparing property details...');
     try {
       if (editingListingId) {
+        setSubmitProgress(50);
+        setSubmitStatusLabel('Saving your property changes...');
         // Update existing listing details
         const { listing: updatedListing, supabaseSuccess, error: supabaseError } = await storageService.updateListingDetails(
           editingListingId,
           {
             title: draftTitle.trim(),
+            propertyType: draftPropertyType,
             shortDescription: generatedShortDesc,
             fullDescription: generatedFullDesc,
             hostPhone: draftPhone,
@@ -740,7 +805,11 @@ export const HostDashboard: React.FC<Props> = ({
           currentUser
         );
 
+        setSubmitProgress(85);
+        setSubmitStatusLabel('Refreshing your listings...');
         await storageService.refreshListingsFromSupabase();
+        setSubmitProgress(100);
+        setSubmitStatusLabel('All changes saved!');
 
         if (supabaseSuccess) {
           setFeedbackMsg(`✓ Successfully updated all property details for "${updatedListing.title}"! Changes are live across all roles.`);
@@ -755,9 +824,12 @@ export const HostDashboard: React.FC<Props> = ({
         return;
       }
 
+      setSubmitProgress(50);
+      setSubmitStatusLabel('Submitting property for review...');
       const { listing: newListing, supabaseSuccess, error: supabaseError } = await storageService.createListingDraft(
         {
           title: draftTitle.trim(),
+          propertyType: draftPropertyType,
           shortDescription: generatedShortDesc,
           fullDescription: generatedFullDesc,
           isIllustrativeDemo: false,
@@ -832,20 +904,38 @@ export const HostDashboard: React.FC<Props> = ({
         'unverified'
       );
 
+      setSubmitProgress(80);
+      setSubmitStatusLabel('Finalizing submission and syncing listings...');
       // Re-fetch latest listings
       await storageService.refreshListingsFromSupabase();
 
-      if (supabaseSuccess) {
-        setFeedbackMsg(`Successfully published "${newListing.title}"! Status: Pending Verification. Visible across the platform.`);
-      } else {
-        setFeedbackMsg(`Successfully saved "${newListing.title}"! Status: Pending Verification. Visible across the platform.`);
-      }
+      // Record an in-app notification confirming submission
+      void createNotification({
+        userId: currentUser.id,
+        propertyId: newListing.id,
+        recipientRole: 'host',
+        title: 'Property Submitted for Review',
+        message: `"${newListing.title}" has been submitted. A notification will be sent in the app when your property is live.`,
+        category: 'SYSTEM',
+        metadata: { listingTitle: newListing.title, status: 'pending_verification' },
+      });
+
+      setSubmitProgress(100);
+      setSubmitStatusLabel('Submitted!');
+
+      setFeedbackMsg(
+        supabaseSuccess
+          ? `Property "${newListing.title}" submitted! A notification will be sent in the app when your property is live.`
+          : `Property "${newListing.title}" saved! A notification will be sent in the app when your property is live.`
+      );
       setActiveTab('listings');
       onRefresh();
     } catch (err: any) {
-      alert(err.message || 'Error publishing property. Please try again.');
+      showError(toFriendlyErrorMessage(err?.message || 'Error publishing property. Please try again.'));
     } finally {
       setIsSubmittingDraft(false);
+      setSubmitProgress(0);
+      setSubmitStatusLabel('');
     }
   };
 
@@ -854,310 +944,370 @@ export const HostDashboard: React.FC<Props> = ({
   const approvedCount = hostListings.filter(l => l.status === 'approved').length;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-5 rounded-3xl border border-[#CFDEEA] shadow-xs">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-1">
         <div>
-          <div className="flex items-center gap-2">
-            <h2 className="font-extrabold text-xl text-[#1B365D]">Host Dashboard</h2>
-            <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-[#EAF2F8] text-[#4682B4]">
-              Host: {formatCapitalizedName(currentUser.name)}
-            </span>
-          </div>
-          <p className="text-xs text-[#4A6B82] mt-0.5">
-            Manage your rooms, bed availability, and renter viewing requests across the Visayas.
+          <h2 className="font-bold text-2xl text-[#1B365D] tracking-tight">Host Dashboard</h2>
+          <p className="text-sm text-[#4A6B82] mt-1">
+            Manage your listings, open beds, viewing requests, and messages.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setActiveTab('create')}
-            className="py-2.5 px-4 bg-[#1B365D] hover:bg-[#132846] text-white rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-colors shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4 text-[#5B9BD5]" />
-            <span>+ Add Property (Draft Wizard)</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setActiveTab('create')}
+          className="h-10 px-4 bg-[#1B365D] hover:bg-[#132846] text-white rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors shrink-0 cursor-pointer whitespace-nowrap self-start sm:self-auto"
+        >
+          <Plus className="w-4 h-4 text-sky-200" />
+          <span>Add property</span>
+        </button>
       </div>
 
       {feedbackMsg && (
-        <div className="p-3 bg-[#EAF2F8] border border-[#4682B4] rounded-2xl text-xs text-[#1B365D] font-semibold flex items-center gap-2 animate-in fade-in">
+        <div className="px-4 py-3 bg-[#EAF2F8] border border-[#CFDEEA] rounded-xl text-xs text-[#1B365D] font-medium flex items-center gap-2.5">
           <CheckCircle2 className="w-4 h-4 text-[#4682B4] shrink-0" />
           <span>{feedbackMsg}</span>
         </div>
       )}
 
-      {/* Navigation Sub-Tabs */}
-      <div className="flex items-center gap-2 border-b border-[#CFDEEA] pb-1 overflow-x-auto">
+      {errorMsg && (
+        <div className="px-4 py-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 font-medium flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="p-1 rounded-lg hover:bg-rose-100 text-rose-600 cursor-pointer"
+            aria-label="Dismiss error"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Clean Underline Navigation Tabs */}
+      <nav className="flex items-center gap-1 border-b border-[#CFDEEA] overflow-x-auto" aria-label="Host dashboard sections">
         <button
+          type="button"
           onClick={() => setActiveTab('listings')}
-          className={`py-2 px-4 rounded-2xl font-bold text-xs flex items-center gap-2 transition-colors whitespace-nowrap ${
+          className={`px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
             activeTab === 'listings'
-              ? 'bg-[#1B365D] text-white shadow-xs'
-              : 'bg-white text-[#4A6B82] hover:bg-[#F6F9FB] border border-[#CFDEEA]'
+              ? 'border-[#1B365D] text-[#1B365D]'
+              : 'border-transparent text-[#6F8796] hover:text-[#1B365D]'
           }`}
         >
-          <Building className="w-4 h-4" />
-          <span>My Added Properties</span>
-          <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px]">
-            {hostListings.length}
-          </span>
+          <Building className="w-3.5 h-3.5" />
+          <span>Properties</span>
+          <span className="text-[11px] font-normal text-[#6F8796] tabular-nums">({hostListings.length})</span>
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveTab('inquiries')}
-          className={`py-2 px-4 rounded-2xl font-bold text-xs flex items-center gap-2 transition-colors whitespace-nowrap ${
+          className={`px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
             activeTab === 'inquiries'
-              ? 'bg-[#1B365D] text-white shadow-xs'
-              : 'bg-white text-[#4A6B82] hover:bg-[#F6F9FB] border border-[#CFDEEA]'
+              ? 'border-[#1B365D] text-[#1B365D]'
+              : 'border-transparent text-[#6F8796] hover:text-[#1B365D]'
           }`}
         >
-          <MessageSquare className="w-4 h-4" />
-          <span>Tenant Inquiries &amp; Viewings</span>
+          <Calendar className="w-3.5 h-3.5" />
+          <span>Viewing requests</span>
           {inquiries.length > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full bg-[#4682B4] text-white text-[10px]">
-              {inquiries.length}
+            <span className="text-[11px] font-normal text-[#6F8796] tabular-nums">({inquiries.length})</span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('messages')}
+          className={`px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            activeTab === 'messages'
+              ? 'border-[#1B365D] text-[#1B365D]'
+              : 'border-transparent text-[#6F8796] hover:text-[#1B365D]'
+          }`}
+        >
+          <MessageSquare className="w-3.5 h-3.5" />
+          <span>Messages</span>
+          {unreadMessagesCount > 0 && (
+            <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+              {unreadMessagesCount}
             </span>
           )}
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveTab('create')}
-          className={`py-2 px-4 rounded-2xl font-bold text-xs flex items-center gap-2 transition-colors whitespace-nowrap ${
+          className={`px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
             activeTab === 'create'
-              ? 'bg-[#1B365D] text-white shadow-xs'
-              : 'bg-white text-[#4A6B82] hover:bg-[#F6F9FB] border border-[#CFDEEA]'
+              ? 'border-[#1B365D] text-[#1B365D]'
+              : 'border-transparent text-[#6F8796] hover:text-[#1B365D]'
           }`}
         >
-          <Plus className="w-4 h-4" />
-          <span>Draft Wizard</span>
+          <Plus className="w-3.5 h-3.5" />
+          <span>{editingListingId ? 'Edit property' : 'Add property'}</span>
         </button>
-      </div>
+      </nav>
 
       {/* Tab 1: Listings Overview & Live Bed Manager */}
       {activeTab === 'listings' && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="p-3 bg-white rounded-2xl border border-[#CFDEEA] text-center">
-              <span className="text-[10px] text-[#4A6B82] font-semibold uppercase block">Total Listings</span>
-              <span className="text-xl font-black text-[#1B365D]">{hostListings.length}</span>
+        <div className="space-y-5">
+          {/* Unified Summary Strip */}
+          <div className="bg-white rounded-2xl border border-[#CFDEEA] grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#EAF2F8]">
+            <div className="p-4">
+              <span className="text-xs text-[#6F8796] block">Total properties</span>
+              <span className="text-2xl font-bold text-[#1B365D] tabular-nums mt-0.5 block">{hostListings.length}</span>
             </div>
-            <div className="p-3 bg-white rounded-2xl border border-[#CFDEEA] text-center">
-              <span className="text-[10px] text-[#4A6B82] font-semibold uppercase block">Approved &amp; Live</span>
-              <span className="text-xl font-black text-[#4682B4]">{approvedCount}</span>
+            <div className="p-4">
+              <span className="text-xs text-[#6F8796] block">Live &amp; verified</span>
+              <span className="text-2xl font-bold text-[#4682B4] tabular-nums mt-0.5 block">{approvedCount}</span>
             </div>
-            <div className="p-3 bg-white rounded-2xl border border-[#CFDEEA] text-center">
-              <span className="text-[10px] text-[#4A6B82] font-semibold uppercase block">Pending Audit</span>
-              <span className="text-xl font-black text-amber-600">{pendingCount}</span>
+            <div className="p-4">
+              <span className="text-xs text-[#6F8796] block">Under review</span>
+              <span className="text-2xl font-bold text-amber-700 tabular-nums mt-0.5 block">{pendingCount}</span>
             </div>
-            <div className="p-3 bg-white rounded-2xl border border-[#CFDEEA] text-center">
-              <span className="text-[10px] text-[#4A6B82] font-semibold uppercase block">Total Available Beds</span>
-              <span className="text-xl font-black text-blue-700">
+            <div className="p-4">
+              <span className="text-xs text-[#6F8796] block">Open beds</span>
+              <span className="text-2xl font-bold text-[#1B365D] tabular-nums mt-0.5 block">
                 {hostListings.reduce((sum, l) => sum + (l.totalAvailableBeds || 0), 0)}
               </span>
             </div>
           </div>
 
           {hostListings.length === 0 ? (
-            <div className="p-8 bg-white rounded-3xl border border-[#CFDEEA] text-center space-y-3">
-              <Building className="w-10 h-10 text-[#8C9E92] mx-auto" />
-              <h3 className="font-bold text-base text-[#1B365D]">No Properties Registered Yet</h3>
-              <p className="text-xs text-[#4A6B82] max-w-sm mx-auto">
-                Use the Draft Wizard to specify your rooms, water connection, WiFi speed, and electricity rules.
-              </p>
+            <div className="p-10 bg-white rounded-2xl border border-[#CFDEEA] text-center space-y-3">
+              <Building className="w-9 h-9 text-[#8C9E92] mx-auto" />
+              <div className="space-y-1">
+                <h3 className="font-bold text-base text-[#1B365D]">No properties added yet</h3>
+                <p className="text-xs text-[#4A6B82] max-w-sm mx-auto">
+                  Add your first boarding house or apartment to start receiving viewing requests and messages.
+                </p>
+              </div>
               <button
+                type="button"
                 onClick={() => setActiveTab('create')}
-                className="py-2 px-4 bg-[#1B365D] text-white rounded-xl font-bold text-xs inline-flex items-center gap-1.5"
+                className="h-10 px-5 bg-[#1B365D] hover:bg-[#132846] text-white rounded-xl font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5 text-[#5B9BD5]" />
-                Start Draft Wizard
+                <Plus className="w-3.5 h-3.5 text-sky-200" />
+                <span>Add your first property</span>
               </button>
             </div>
           ) : (
-            hostListings.map(listing => (
-              <div
-                key={listing.id}
-                className="p-5 bg-white rounded-3xl border border-[#CFDEEA] shadow-xs space-y-4"
-              >
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <img
-                      src={listing.photos[0]}
-                      alt={listing.title}
-                      className="w-16 h-16 rounded-2xl object-cover border border-[#CFDEEA] shrink-0"
-                    />
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h4 className="font-bold text-base text-[#1B365D]">{listing.title}</h4>
-                        <span className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full uppercase tracking-wider ${
-                          listing.status === 'approved'
-                            ? 'bg-[#EAF2F8] text-[#4682B4] border border-[#4682B4]'
-                            : (listing.status === 'unverified' || listing.status === 'pending_verification')
-                            ? 'bg-amber-100 text-amber-900 border border-amber-300'
-                            : 'bg-gray-100 text-gray-700 border border-gray-300'
-                        }`}>
-                          {listing.status === 'approved'
-                            ? '✓ Verified & Live'
-                            : (listing.status === 'unverified' || listing.status === 'pending_verification')
-                            ? 'Unverified (Pending Approval)'
-                            : listing.status.replace('_', ' ')}
-                        </span>
+            <div className="space-y-4">
+              {hostListings.map(listing => {
+                const isFull = (listing.totalAvailableBeds || 0) <= 0;
+                const statusLabel =
+                  listing.status === 'approved'
+                    ? 'Verified & live'
+                    : (listing.status === 'unverified' || listing.status === 'pending_verification')
+                    ? 'Pending review'
+                    : listing.status.replace('_', ' ');
+
+                return (
+                  <div
+                    key={listing.id}
+                    className="p-5 bg-white rounded-2xl border border-[#CFDEEA] space-y-4"
+                  >
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                      <div className="flex items-start gap-3.5 min-w-0">
+                        <img
+                          src={listing.photos[0]}
+                          alt={listing.title}
+                          referrerPolicy="no-referrer"
+                          className="w-16 h-16 rounded-xl object-cover border border-[#EAF2F8] bg-[#EAF2F8] shrink-0"
+                        />
+                        <div className="min-w-0 space-y-1">
+                          <h4 className="font-bold text-base text-[#1B365D] truncate">{listing.title}</h4>
+                          <p className="text-xs text-[#4A6B82]">
+                            {listing.barangay}, {listing.city}, {listing.province}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                            <span className="font-semibold text-[#1B365D] tabular-nums">
+                              ₱{listing.minMonthlyRent.toLocaleString()}–₱{listing.maxMonthlyRent.toLocaleString()}/mo
+                            </span>
+                            <span className="text-[#CFDEEA]" aria-hidden="true">·</span>
+                            <span className={listing.status === 'approved' ? 'text-[#4682B4] font-medium' : 'text-amber-700 font-medium'}>
+                              {statusLabel}
+                            </span>
+                            <span className="text-[#CFDEEA]" aria-hidden="true">·</span>
+                            <span className={isFull ? 'text-rose-700 font-semibold' : 'text-emerald-700 font-medium'}>
+                              {isFull ? 'Already filled' : `${listing.totalAvailableBeds} open ${listing.totalAvailableBeds === 1 ? 'bed' : 'beds'}`}
+                            </span>
+                          </div>
+                        </div>
                       </div>
-                      <p className="text-xs text-[#4A6B82] mt-0.5">
-                        {listing.barangay}, {listing.city}, {listing.province} · {listing.nearbyLandmark}
-                      </p>
-                      <p className="text-xs font-semibold text-[#1B365D] mt-1">
-                        ₱{listing.minMonthlyRent.toLocaleString()} - ₱{listing.maxMonthlyRent.toLocaleString()} / mo
-                      </p>
+
+                      <div className="flex items-center gap-2 flex-wrap shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleTogglePropertyFull(listing)}
+                          disabled={updatingAvailabilityId === listing.id}
+                          className={`h-9 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                            isFull
+                              ? 'bg-[#1B365D] hover:bg-[#132846] text-white'
+                              : 'bg-[#EAF2F8] hover:bg-[#D5E5F2] text-[#1B365D]'
+                          }`}
+                          title={isFull ? 'Reopen availability for renters' : 'Mark this property as fully occupied'}
+                        >
+                          {updatingAvailabilityId === listing.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : isFull ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-sky-200" />
+                          ) : (
+                            <Bed className="w-3.5 h-3.5 text-[#4682B4]" />
+                          )}
+                          <span>{isFull ? 'Mark available' : 'Mark as filled'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditListing(listing)}
+                          className="h-9 px-3 bg-white hover:bg-[#F6F9FB] text-[#1B365D] border border-[#CFDEEA] rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <Edit3 className="w-3.5 h-3.5 text-[#4682B4]" />
+                          <span>Edit</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onSelectListing(listing)}
+                          className="h-9 px-3 bg-white hover:bg-[#F6F9FB] text-[#1B365D] border border-[#CFDEEA] rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <Eye className="w-3.5 h-3.5 text-[#4682B4]" />
+                          <span>Preview</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setListingToDelete(listing)}
+                          className="h-9 px-2.5 bg-white hover:bg-rose-50 text-rose-700 border border-[#CFDEEA] hover:border-rose-200 rounded-xl text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer"
+                          title="Delete property"
+                          aria-label="Delete property"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Clean Hairline-Divided Room Availability List */}
+                    <div className="pt-3 border-t border-[#EAF2F8]">
+                      <p className="text-xs font-semibold text-[#6F8796] mb-1">Rooms &amp; available beds</p>
+                      <div className="divide-y divide-[#EAF2F8]">
+                        {listing.rooms.map(room => (
+                          <div
+                            key={room.id}
+                            className="py-2.5 flex items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-medium text-xs text-[#1B365D] block truncate">{room.name}</span>
+                              <span className={`text-xs tabular-nums ${
+                                room.availableBeds > 0 ? 'text-[#4682B4]' : 'text-rose-700'
+                              }`}>
+                                {room.availableBeds} of {room.totalBeds} beds open
+                              </span>
+                            </div>
+
+                            {editingBedRoomId === room.id ? (
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={room.totalBeds}
+                                  value={tempBedValue}
+                                  onChange={(e) => setTempBedValue(Math.min(room.totalBeds, Math.max(0, parseInt(e.target.value, 10) || 0)))}
+                                  className="w-14 h-8 text-xs bg-white border border-[#4682B4] rounded-lg font-semibold text-center tabular-nums"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateBedCount(listing, room.id)}
+                                  className="h-8 px-3 bg-[#1B365D] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                                >
+                                  Save
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingBedRoomId(null)}
+                                  className="h-8 px-2 text-[#6F8796] hover:text-[#1B365D] text-xs cursor-pointer"
+                                  aria-label="Cancel bed update"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingBedRoomId(room.id);
+                                  setTempBedValue(room.availableBeds);
+                                }}
+                                className="h-8 px-3 text-[#4682B4] hover:text-[#1B365D] hover:bg-[#EAF2F8] text-xs font-semibold rounded-lg transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                              >
+                                Update beds
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   </div>
-
-                  <div className="flex items-center gap-2 self-start flex-wrap">
-                    <button
-                      onClick={() => handleStartEditListing(listing)}
-                      className="py-1.5 px-3 bg-[#EAF2F8] hover:bg-[#D5E5F2] text-[#1B365D] border border-[#4682B4] rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
-                      title="Update property details, room configurations, pricing, utilities, and rules"
-                    >
-                      <Edit3 className="w-3.5 h-3.5 text-[#4682B4]" />
-                      <span>Update Details</span>
-                    </button>
-
-                    <button
-                      onClick={() => onSelectListing(listing)}
-                      className="py-1.5 px-3 bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#1B365D] border border-[#CFDEEA] rounded-xl text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-                    >
-                      <Eye className="w-3.5 h-3.5 text-[#4682B4]" />
-                      <span>Preview</span>
-                    </button>
-
-                    <button
-                      onClick={() => setListingToDelete(listing)}
-                      className="py-1.5 px-3 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-xl text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer shadow-2xs"
-                      title="Permanently delete this property"
-                    >
-                      <Trash2 className="w-3.5 h-3.5 text-red-600" />
-                      <span>Delete</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Rooms and Live Bed Vacancy Editor */}
-                <div className="pt-3 border-t border-[#EAF2F8] space-y-2">
-                  <span className="text-[11px] font-bold text-[#8C9E92] uppercase block">
-                    Room Inventory &amp; Live Available Beds
-                  </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {listing.rooms.map(room => (
-                      <div
-                        key={room.id}
-                        className="p-3 bg-[#F6F9FB] rounded-2xl border border-[#EAF2F8] flex items-center justify-between gap-2"
-                      >
-                        <div>
-                          <h5 className="font-bold text-xs text-[#1B365D]">{room.name}</h5>
-                          <span className={`text-[11px] font-bold block ${
-                            room.availableBeds > 0 ? 'text-[#4682B4]' : 'text-red-600'
-                          }`}>
-                            {room.availableBeds} of {room.totalBeds} beds available
-                          </span>
-                        </div>
-
-                        {editingBedRoomId === room.id ? (
-                          <div className="flex items-center gap-1.5">
-                            <input
-                              type="number"
-                              min={0}
-                              max={room.totalBeds}
-                              value={tempBedValue}
-                              onChange={(e) => setTempBedValue(Math.min(room.totalBeds, Math.max(0, parseInt(e.target.value, 10) || 0)))}
-                              className="w-14 text-xs p-1.5 bg-white border border-[#4682B4] rounded-lg font-bold text-center"
-                            />
-                            <button
-                              onClick={() => handleUpdateBedCount(listing, room.id)}
-                              className="py-1 px-2.5 bg-[#4682B4] text-white text-xs font-bold rounded-lg"
-                            >
-                              Save
-                            </button>
-                            <button
-                              onClick={() => setEditingBedRoomId(null)}
-                              className="py-1 px-1.5 text-gray-500 hover:text-gray-700 text-xs"
-                            >
-                              ✕
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            onClick={() => {
-                              setEditingBedRoomId(room.id);
-                              setTempBedValue(room.availableBeds);
-                            }}
-                            className="py-1 px-2.5 bg-white hover:bg-blue-50 border border-[#CFDEEA] text-blue-700 text-xs font-bold rounded-xl transition-colors"
-                          >
-                            Update Beds
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            ))
+                );
+              })}
+            </div>
           )}
         </div>
       )}
 
-      {/* Tab 2: Tenant Inquiries & Viewings */}
+      {/* Tab 2: Viewing Requests */}
       {activeTab === 'inquiries' && (
         <div className="space-y-4">
-          {/* Header & Filter Controls */}
-          <div className="p-4 bg-white rounded-3xl border border-[#CFDEEA] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-2xs">
+          {/* Header & Refresh */}
+          <div className="pb-2 border-b border-[#EAF2F8] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h3 className="font-bold text-base text-[#1B365D] flex items-center gap-2">
-                <MessageSquare className="w-4 h-4 text-[#4682B4]" />
-                <span>Tenant Inquiries &amp; Scheduled Viewings</span>
-              </h3>
+              <h3 className="font-bold text-base text-[#1B365D]">Viewing requests</h3>
               <p className="text-xs text-[#4A6B82] mt-0.5">
-                Manage room visit appointments, answering tenant questions, and confirming move-in schedules.
+                Review room visit appointments and confirm move-in schedules.
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 self-stretch sm:self-auto">
-              <button
-                type="button"
-                onClick={reloadInquiries}
-                className="py-1.5 px-3 bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#4A6B82] border border-[#CFDEEA] rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
-                title="Refresh inquiries"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Refresh</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={reloadInquiries}
+              className="h-9 px-3.5 bg-white hover:bg-[#EAF2F8] text-[#1B365D] border border-[#CFDEEA] rounded-xl text-xs font-medium transition flex items-center justify-center gap-1.5 cursor-pointer self-start sm:self-auto"
+              title="Refresh viewing requests"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-[#4682B4]" />
+              <span>Refresh</span>
+            </button>
           </div>
 
-          {/* Recent Renter Notifications Alert Banner */}
+          {/* Recent Renter Updates Banner */}
           {inquiries.some(i => i.hostNotified) && (
-            <div className="p-4 bg-amber-50 border border-amber-300 rounded-3xl space-y-2.5 shadow-xs animate-in fade-in">
+            <div className="p-4 bg-[#EAF2F8] border border-[#CFDEEA] rounded-2xl space-y-2.5">
               <div className="flex items-center gap-2">
-                <Bell className="w-4 h-4 text-amber-700 animate-bounce" />
-                <h4 className="font-extrabold text-xs text-amber-950 uppercase tracking-wide">
-                  Recent Notifications from Renters (Bed Vacancy Updated)
+                <Bell className="w-4 h-4 text-[#4682B4]" />
+                <h4 className="font-semibold text-xs text-[#1B365D]">
+                  Recent updates from renters
                 </h4>
               </div>
-              <div className="space-y-2">
+              <div className="divide-y divide-[#CFDEEA]">
                 {inquiries.filter(i => i.hostNotified).map(notifInq => (
-                  <div 
-                    key={notifInq.id} 
-                    className="p-3 bg-white rounded-2xl border border-amber-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 text-xs"
+                  <div
+                    key={notifInq.id}
+                    className="py-2.5 first:pt-0 last:pb-0 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 text-xs"
                   >
                     <div>
-                      <span className="font-bold text-[#1B365D] block">{notifInq.listingTitle}</span>
-                      <p className="text-amber-900 leading-snug">{notifInq.hostNotificationMessage}</p>
+                      <span className="font-semibold text-[#1B365D] block">{notifInq.listingTitle}</span>
+                      <p className="text-[#4A6B82] leading-snug">{notifInq.hostNotificationMessage}</p>
                     </div>
                     <button
                       type="button"
                       onClick={() => handleDismissHostNotification(notifInq.id)}
-                      className="px-3 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded-xl font-bold text-xs transition cursor-pointer shrink-0 shadow-2xs"
+                      className="h-8 px-3 bg-white hover:bg-[#F6F9FB] text-[#1B365D] border border-[#CFDEEA] rounded-lg font-medium text-xs transition cursor-pointer shrink-0"
                     >
-                      Mark as Read
+                      Mark read
                     </button>
                   </div>
                 ))}
@@ -1380,7 +1530,9 @@ export const HostDashboard: React.FC<Props> = ({
                             <div>
                               <h4 className="font-extrabold text-sm text-[#1B365D]">{inq.renterName}</h4>
                               <p className="text-[11px] text-[#4A6B82]">
-                                {inq.renterPhone} · {inq.renterEmail}
+                                {[inq.renterPhone, inq.renterEmail]
+                                  .filter(v => v && v.trim())
+                                  .join(' · ') || 'No contact details provided'}
                               </p>
                             </div>
                           </div>
@@ -1436,13 +1588,15 @@ export const HostDashboard: React.FC<Props> = ({
                             </button>
 
                             {/* Quick Call Button */}
-                            <a
-                              href={`tel:${inq.renterPhone}`}
-                              className="p-2 rounded-xl bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#4A6B82] hover:text-[#1B365D] border border-[#CFDEEA] transition cursor-pointer"
-                              title={`Call ${inq.renterName} (${inq.renterPhone})`}
-                            >
-                              <Phone className="w-3.5 h-3.5" />
-                            </a>
+                            {inq.renterPhone && inq.renterPhone.trim() && (
+                              <a
+                                href={`tel:${inq.renterPhone}`}
+                                className="p-2 rounded-xl bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#4A6B82] hover:text-[#1B365D] border border-[#CFDEEA] transition cursor-pointer"
+                                title={`Call ${inq.renterName} (${inq.renterPhone})`}
+                              >
+                                <Phone className="w-3.5 h-3.5" />
+                              </a>
+                            )}
                           </div>
 
                           {/* Right: Primary Action (Confirm Stay or Status Tag) */}
@@ -1481,80 +1635,274 @@ export const HostDashboard: React.FC<Props> = ({
             isOpen={!!activeMessageInquiry}
             inquiry={activeMessageInquiry}
             isHost={true}
+            currentUserId={currentUser.id}
             onClose={() => setActiveMessageInquiry(null)}
-            onReply={(inqId, text) => handleReplyInquiry(inqId, text)}
+            onReply={(inqId, text) => handleReplyInquiry(inqId, text, true)}
             onConfirmStay={(inq) => handleOpenConfirmStay(inq)}
           />
         </div>
       )}
 
       {/* ========================================================= */}
-      {/* Tab 3: Refined Specific Draft Wizard */}
-      {/* ========================================================= */}
+      {/* Tab: Host Direct Messages (Live from Supabase public.messages) */}
+      {activeTab === 'messages' && (
+        <HostMessagesPanel
+          currentUser={currentUser}
+          hostListings={hostListings}
+          inquiries={inquiries}
+          onUnreadChange={setUnreadMessagesCount}
+          onOpenInquiries={() => setActiveTab('inquiries')}
+        />
+      )}
+
+      {/* Tab 3: Add / Edit Property Form with Quick-Jump Step Guide */}
       {activeTab === 'create' && (
-        <form onSubmit={handleSubmitDraft} className="p-5 sm:p-7 bg-white rounded-3xl border border-[#CFDEEA] shadow-xs space-y-6">
-          <div className="border-b border-[#EAF2F8] pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <form onSubmit={handleSubmitDraft} className="p-5 sm:p-7 bg-white rounded-2xl border border-[#CFDEEA] space-y-6">
+          <div className="border-b border-[#EAF2F8] pb-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
                 {editingListingId && (
                   <button
                     type="button"
                     onClick={handleCancelEdit}
-                    className="p-1 hover:bg-[#EAF2F8] text-[#1B365D] rounded-xl transition-colors cursor-pointer"
-                    title="Back to my properties list"
+                    className="p-1.5 hover:bg-[#EAF2F8] text-[#1B365D] rounded-lg transition-colors cursor-pointer"
+                    title="Back to properties"
+                    aria-label="Back to properties"
                   >
                     <ArrowLeft className="w-4 h-4" />
                   </button>
                 )}
-                <h3 className="font-black text-xl text-[#1B365D]">
-                  {editingListingId ? `Update Property Details: ${draftTitle || 'Boarding House'}` : 'Property Draft Wizard'}
+                <h3 className="font-bold text-xl text-[#1B365D]">
+                  {editingListingId ? `Edit ${draftTitle || 'Property'}` : 'Add a property'}
                 </h3>
-                {editingListingId && (
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#EAF2F8] text-[#4682B4] border border-[#CFDEEA]">
-                    Editing Mode
-                  </span>
-                )}
               </div>
-              <p className="text-xs text-[#4A6B82] mt-0.5">
+              <p className="text-xs text-[#4A6B82] mt-1">
                 {editingListingId
-                  ? 'Update property name, location, rooms, pricing, live bed vacancies, utilities, house rules, or photos.'
-                  : 'Complete the property specifications and house rules to submit for municipal verification.'}
+                  ? 'Update your rooms, pricing, photos, utilities, or house rules below.'
+                  : 'Start with room capacity and rates, then complete the remaining details to submit for review.'}
               </p>
             </div>
 
             <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
-              {editingListingId && (
+              {editingListingId ? (
                 <button
                   type="button"
                   onClick={handleCancelEdit}
-                  className="py-1.5 px-3 bg-gray-100 hover:bg-gray-200 text-[#4A6B82] border border-gray-300 rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer"
+                  className="h-9 px-3.5 bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#1B365D] border border-[#CFDEEA] rounded-xl text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
-                  <span>Cancel Edit</span>
+                  <span>Cancel</span>
                 </button>
-              )}
-              {!editingListingId && (
+              ) : (
                 <button
                   type="button"
                   onClick={handleFillSampleData}
-                  className="py-1.5 px-3 bg-sky-50 hover:bg-sky-100 text-[#4682B4] border border-sky-300 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer self-start sm:self-auto shrink-0 shadow-2xs"
+                  className="h-9 px-3.5 bg-[#EAF2F8] hover:bg-[#D5E5F2] text-[#1B365D] rounded-xl text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
                   <Sparkles size={13} className="text-[#4682B4]" />
-                  <span>⚡ Fill Sample Property</span>
+                  <span>Fill sample</span>
                 </button>
               )}
             </div>
           </div>
 
+          {/* Quick-Jump Step Guide */}
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 pb-4 border-b border-[#EAF2F8] text-xs">
+            <span className="text-[#6F8796] font-medium mr-1">Jump to:</span>
+            {[
+              { id: 'wizard-rooms', label: '1. Rooms' },
+              { id: 'wizard-location', label: '2. Location' },
+              { id: 'wizard-photos', label: '3. Photos' },
+              { id: 'wizard-details', label: '4. Room details' },
+              { id: 'wizard-wifi', label: '5. WiFi' },
+              { id: 'wizard-water', label: '6. Water' },
+              { id: 'wizard-electric', label: '7. Electricity' },
+              { id: 'wizard-access', label: '8. Access' },
+              { id: 'wizard-rules', label: '9. Rules' },
+              { id: 'wizard-verify', label: '10. Verification' },
+            ].map((step) => (
+              <button
+                key={step.id}
+                type="button"
+                onClick={() => document.getElementById(step.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                className="px-2.5 py-1 rounded-lg bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#1B365D] font-medium transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {step.label}
+              </button>
+            ))}
+          </div>
+
           <div className="space-y-6">
             
-            {/* SECTION 1: VISAYAS REGIONAL CASCADING LOCATION */}
-            <div className="p-4 sm:p-5 bg-[#F6F9FB] rounded-3xl border border-[#CFDEEA] space-y-4">
+            {/* SECTION 1: ROOM CAPACITY, RATES & BEDS (TOPMOST) */}
+            <div id="wizard-rooms" className="scroll-mt-24 p-4 sm:p-5 bg-[#F6F9FB] rounded-2xl border border-[#CFDEEA] space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Bed className="w-4 h-4 text-[#4682B4]" />
+                  <h4 className="text-xs font-black text-[#1B365D] uppercase tracking-wider">
+                    1. Room Capacity, Rates &amp; Beds
+                  </h4>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-bold text-[#1B365D] bg-[#EAF2F8] px-2.5 py-1 rounded-full border border-[#CFDEEA]">
+                    {draftRooms.reduce((sum, r) => sum + (r.availableBeds || 0), 0)} of{' '}
+                    {draftRooms.reduce((sum, r) => sum + (r.totalBeds || 0), 0)} beds available
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraftRooms((prev) => [
+                        ...prev,
+                        {
+                          id: `room-${Date.now()}-${prev.length + 1}`,
+                          name: 'Single Private Room (1 Bed)',
+                          genderRule: 'all',
+                          totalBeds: 1,
+                          occupiedBeds: 0,
+                          availableBeds: 1,
+                          monthlyRent: 3000,
+                          securityDeposit: 3000,
+                          advanceRentMonths: draftAdvanceMonths,
+                          utilityDetails: 'Submetered electric. Water & WiFi included.',
+                          hasAircon: false,
+                          hasPrivateBathroom: false,
+                        },
+                      ])
+                    }
+                    className="h-7 px-2.5 bg-[#1B365D] hover:bg-[#132846] text-white rounded-xl text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Add Room</span>
+                  </button>
+                </div>
+              </div>
+
+              {draftRooms.map((room, idx) => (
+                <div key={room.id} className="p-4 bg-white rounded-2xl border border-[#CFDEEA] space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-[#4682B4] uppercase tracking-wider">
+                      Room {idx + 1}
+                    </span>
+                    {draftRooms.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setDraftRooms((prev) => prev.filter((r) => r.id !== room.id))}
+                        className="text-[11px] font-semibold text-rose-600 hover:text-rose-800 flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Remove</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#1B365D] mb-1">Room Category Name</label>
+                      <select
+                        value={ROOM_CATEGORY_OPTIONS.includes(room.name) ? room.name : 'Others (Custom Name)'}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const updated = [...draftRooms];
+                          if (val === 'Others (Custom Name)') {
+                            if (ROOM_CATEGORY_OPTIONS.includes(updated[idx].name)) {
+                              updated[idx].name = '';
+                            }
+                          } else {
+                            updated[idx].name = val;
+                          }
+                          setDraftRooms(updated);
+                        }}
+                        className="w-full text-xs p-2.5 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl font-semibold focus:outline-hidden"
+                      >
+                        {ROOM_CATEGORY_OPTIONS.map((cat) => (
+                          <option key={cat} value={cat}>{cat}</option>
+                        ))}
+                      </select>
+                      {(!ROOM_CATEGORY_OPTIONS.includes(room.name) || room.name === '' || room.name === 'Others (Custom Name)') && (
+                        <input
+                          type="text"
+                          placeholder="Type custom room category name (e.g. Deluxe Balcony Suite)"
+                          value={room.name === 'Others (Custom Name)' ? '' : room.name}
+                          onChange={(e) => {
+                            const updated = [...draftRooms];
+                            updated[idx].name = e.target.value;
+                            setDraftRooms(updated);
+                          }}
+                          className="mt-2 w-full text-xs p-2 bg-white border border-[#4682B4] rounded-xl font-semibold focus:outline-hidden"
+                        />
+                      )}
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#1B365D] mb-1">Monthly Rent per Bed (₱)</label>
+                      <input
+                        type="number"
+                        value={room.monthlyRent}
+                        onChange={(e) => {
+                          const updated = [...draftRooms];
+                          updated[idx].monthlyRent = parseInt(e.target.value, 10) || 0;
+                          updated[idx].securityDeposit = parseInt(e.target.value, 10) || 0;
+                          setDraftRooms(updated);
+                        }}
+                        className="w-full text-xs p-2.5 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl font-semibold"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#1B365D] mb-1">Total Beds</label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={room.totalBeds}
+                        onChange={(e) => {
+                          const val = Math.max(1, parseInt(e.target.value, 10) || 1);
+                          const updated = [...draftRooms];
+                          updated[idx].totalBeds = val;
+                          updated[idx].availableBeds = Math.max(0, val - updated[idx].occupiedBeds);
+                          setDraftRooms(updated);
+                        }}
+                        className="w-full text-xs p-2 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl text-center font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#1B365D] mb-1">Occupied Beds</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={room.totalBeds}
+                        value={room.occupiedBeds}
+                        onChange={(e) => {
+                          const occ = Math.min(room.totalBeds, Math.max(0, parseInt(e.target.value, 10) || 0));
+                          const updated = [...draftRooms];
+                          updated[idx].occupiedBeds = occ;
+                          updated[idx].availableBeds = room.totalBeds - occ;
+                          setDraftRooms(updated);
+                        }}
+                        className="w-full text-xs p-2 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl text-center font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#1B365D] mb-1">Available Beds</label>
+                      <input
+                        type="number"
+                        disabled
+                        value={room.availableBeds}
+                        className="w-full text-xs p-2 bg-sky-50 border border-sky-300 rounded-xl font-bold text-center text-[#4682B4]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* SECTION 2: VISAYAS REGIONAL CASCADING LOCATION */}
+            <div id="wizard-location" className="scroll-mt-24 p-4 sm:p-5 bg-[#F6F9FB] rounded-2xl border border-[#CFDEEA] space-y-4">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <MapPin className="w-4 h-4 text-[#4682B4]" />
                   <h4 className="text-xs font-black text-[#1B365D] uppercase tracking-wider">
-                    1. Property Identity &amp; Visayas Location
+                    2. Property Identity &amp; Visayas Location
                   </h4>
                 </div>
                 <span className="text-[10px] font-bold text-[#4682B4] bg-[#EAF2F8] px-2.5 py-0.5 rounded-full border border-[#CFDEEA]">
@@ -1562,16 +1910,31 @@ export const HostDashboard: React.FC<Props> = ({
                 </span>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-[#1B365D] mb-1">Boarding House Name *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Mactan Haven Boarding & Dormitory"
-                  value={draftTitle}
-                  onChange={(e) => setDraftTitle(e.target.value)}
-                  className="w-full text-xs p-2.5 bg-white border border-[#CFDEEA] rounded-xl focus:outline-hidden focus:border-[#4682B4]"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-[#1B365D] mb-1">Property Name *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Mactan Haven Boarding House or IT Park Studio"
+                    value={draftTitle}
+                    onChange={(e) => setDraftTitle(e.target.value)}
+                    className="w-full text-xs p-2.5 bg-white border border-[#CFDEEA] rounded-xl focus:outline-hidden focus:border-[#4682B4]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#1B365D] mb-1">Property Type *</label>
+                  <select
+                    value={draftPropertyType}
+                    onChange={(e) => setDraftPropertyType(e.target.value as PropertyType)}
+                    className="w-full text-xs p-2.5 bg-white border border-[#CFDEEA] rounded-xl font-semibold text-[#1B365D] focus:outline-hidden focus:border-[#4682B4]"
+                  >
+                    {PROPERTY_TYPES.map((type) => (
+                      <option key={type} value={type}>{type}</option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               {/* 3-Tier Visayas Cascading Dropdown: Province -> City/Municipality -> Barangay */}
@@ -1679,12 +2042,12 @@ export const HostDashboard: React.FC<Props> = ({
             </div>
 
             {/* SECTION 2: UPLOAD BOARDING HOUSE IMAGES */}
-            <div className="p-4 sm:p-5 bg-[#F6F9FB] rounded-3xl border border-[#CFDEEA] space-y-4">
+            <div id="wizard-photos" className="scroll-mt-24 p-4 sm:p-5 bg-[#F6F9FB] rounded-2xl border border-[#CFDEEA] space-y-4">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <Image className="w-4 h-4 text-blue-700" />
                   <h4 className="text-xs font-black text-[#1B365D] uppercase tracking-wider">
-                    2. Upload BH Images
+                    3. Upload BH Images
                   </h4>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1768,13 +2131,52 @@ export const HostDashboard: React.FC<Props> = ({
 
                 <button
                   type="button"
-                  onClick={handleAddPhotoUrl}
-                  className="w-full sm:w-auto py-3 px-4 bg-white hover:bg-[#F6F9FB] border border-[#CFDEEA] rounded-2xl text-xs font-semibold text-[#1B365D] flex items-center justify-center gap-2 shrink-0 transition-colors"
+                  onClick={() => setShowPhotoUrlInput(prev => !prev)}
+                  className="w-full sm:w-auto py-3 px-4 bg-white hover:bg-[#F6F9FB] border border-[#CFDEEA] rounded-2xl text-xs font-semibold text-[#1B365D] flex items-center justify-center gap-2 shrink-0 transition-colors cursor-pointer"
                 >
                   <Plus className="w-4 h-4 text-[#4682B4]" />
                   <span>Add by Image URL</span>
                 </button>
               </div>
+
+              {showPhotoUrlInput && (
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-3 bg-[#F6F9FB] border border-[#CFDEEA] rounded-2xl animate-in fade-in">
+                  <input
+                    type="url"
+                    value={photoUrlInput}
+                    onChange={(e) => setPhotoUrlInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSubmitPhotoUrl();
+                      }
+                    }}
+                    placeholder="https://example.com/room-photo.jpg"
+                    className="flex-1 px-3 py-2 bg-white border border-[#CFDEEA] rounded-xl text-xs text-[#1B365D] focus:outline-hidden focus:ring-2 focus:ring-[#4682B4]/40"
+                    disabled={isUploadingPhotos}
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSubmitPhotoUrl}
+                      disabled={isUploadingPhotos || !photoUrlInput.trim()}
+                      className="py-2 px-3.5 bg-[#1B365D] hover:bg-[#132846] disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      {isUploadingPhotos ? 'Verifying...' : 'Add Photo'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPhotoUrlInput(false);
+                        setPhotoUrlInput('');
+                      }}
+                      className="py-2 px-3 bg-white hover:bg-slate-100 border border-[#CFDEEA] text-[#4A6B82] rounded-xl text-xs font-semibold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Uploaded Photos Preview Grid */}
               {draftPhotos.length > 0 && (
@@ -1810,11 +2212,11 @@ export const HostDashboard: React.FC<Props> = ({
             </div>
 
             {/* SECTION 3: ROOM DESCRIPTION & SETUP */}
-            <div className="p-4 sm:p-5 bg-[#F6F9FB] rounded-3xl border border-[#CFDEEA] space-y-4">
+            <div id="wizard-details" className="scroll-mt-24 p-4 sm:p-5 bg-[#F6F9FB] rounded-2xl border border-[#CFDEEA] space-y-4">
               <div className="flex items-center gap-2">
                 <Home className="w-4 h-4 text-[#4682B4]" />
                 <h4 className="text-xs font-black text-[#1B365D] uppercase tracking-wider">
-                  3. Room Description &amp; Inclusions
+                  4. Room Description &amp; Inclusions
                 </h4>
               </div>
 
@@ -1924,11 +2326,11 @@ export const HostDashboard: React.FC<Props> = ({
             </div>
 
             {/* SECTION 4: WIFI & INTERNET SPECIFICS */}
-            <div className="p-4 sm:p-5 bg-[#F6F9FB] rounded-3xl border border-[#CFDEEA] space-y-4">
+            <div id="wizard-wifi" className="scroll-mt-24 p-4 sm:p-5 bg-[#F6F9FB] rounded-2xl border border-[#CFDEEA] space-y-4">
               <div className="flex items-center gap-2">
                 <Wifi className="w-4 h-4 text-blue-700" />
                 <h4 className="text-xs font-black text-[#1B365D] uppercase tracking-wider">
-                  4. WiFi &amp; Internet Connection
+                  5. WiFi &amp; Internet Connection
                 </h4>
               </div>
 
@@ -1995,11 +2397,11 @@ export const HostDashboard: React.FC<Props> = ({
             </div>
 
             {/* SECTION 5: WATER SUPPLY & DRINKING WATER */}
-            <div className="p-4 sm:p-5 bg-[#F6F9FB] rounded-3xl border border-[#CFDEEA] space-y-4">
+            <div id="wizard-water" className="scroll-mt-24 p-4 sm:p-5 bg-[#F6F9FB] rounded-2xl border border-[#CFDEEA] space-y-4">
               <div className="flex items-center gap-2">
                 <Droplets className="w-4 h-4 text-cyan-600" />
                 <h4 className="text-xs font-black text-[#1B365D] uppercase tracking-wider">
-                  5. Water Supply &amp; Drinking Water
+                  6. Water Supply &amp; Drinking Water
                 </h4>
               </div>
 
@@ -2115,11 +2517,11 @@ export const HostDashboard: React.FC<Props> = ({
             </div>
 
             {/* SECTION 6: ELECTRICITY & APPLIANCE POLICIES */}
-            <div className="p-4 sm:p-5 bg-[#F6F9FB] rounded-3xl border border-[#CFDEEA] space-y-4">
+            <div id="wizard-electric" className="scroll-mt-24 p-4 sm:p-5 bg-[#F6F9FB] rounded-2xl border border-[#CFDEEA] space-y-4">
               <div className="flex items-center gap-2">
                 <Zap className="w-4 h-4 text-amber-500" />
                 <h4 className="text-xs font-black text-[#1B365D] uppercase tracking-wider">
-                  6. Electricity &amp; Appliance Policy
+                  7. Electricity &amp; Appliance Policy
                 </h4>
               </div>
 
@@ -2221,11 +2623,11 @@ export const HostDashboard: React.FC<Props> = ({
             </div>
 
             {/* SECTION 7: HIGHWAY ACCESS & TRANSPORTATION PROXIMITY */}
-            <div className="p-4 sm:p-5 bg-[#F6F9FB] rounded-3xl border border-[#CFDEEA] space-y-4">
+            <div id="wizard-access" className="scroll-mt-24 p-4 sm:p-5 bg-[#F6F9FB] rounded-2xl border border-[#CFDEEA] space-y-4">
               <div className="flex items-center gap-2">
                 <Navigation className="w-4 h-4 text-[#36648B]" />
                 <h4 className="text-xs font-black text-[#1B365D] uppercase tracking-wider">
-                  7. Highway Access &amp; Transport Proximity
+                  8. Highway Access &amp; Transport Proximity
                 </h4>
               </div>
 
@@ -2351,11 +2753,11 @@ export const HostDashboard: React.FC<Props> = ({
             </div>
 
             {/* SECTION 8: SPECIFIC HOUSE RULES */}
-            <div className="p-4 sm:p-5 bg-[#F6F9FB] rounded-3xl border border-[#CFDEEA] space-y-4">
+            <div id="wizard-rules" className="scroll-mt-24 p-4 sm:p-5 bg-[#F6F9FB] rounded-2xl border border-[#CFDEEA] space-y-4">
               <div className="flex items-center gap-2">
                 <Shield className="w-4 h-4 text-purple-700" />
                 <h4 className="text-xs font-black text-[#1B365D] uppercase tracking-wider">
-                  8. Specific House Rules
+                  9. Specific House Rules
                 </h4>
               </div>
 
@@ -2691,120 +3093,10 @@ export const HostDashboard: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* SECTION 9: ROOM PRICING & BED COUNT */}
-            <div className="p-4 sm:p-5 bg-[#F6F9FB] rounded-3xl border border-[#CFDEEA] space-y-4">
-              <div className="flex items-center gap-2">
-                <Bed className="w-4 h-4 text-blue-700" />
-                <h4 className="text-xs font-black text-[#1B365D] uppercase tracking-wider">
-                  9. Room Capacity, Rates &amp; Beds
-                </h4>
-              </div>
 
-              {draftRooms.map((room, idx) => (
-                <div key={room.id} className="p-4 bg-white rounded-2xl border border-[#CFDEEA] space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-bold text-[#1B365D] mb-1">Room Category Name</label>
-                      <select
-                        value={ROOM_CATEGORY_OPTIONS.includes(room.name) ? room.name : 'Others (Custom Name)'}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          const updated = [...draftRooms];
-                          if (val === 'Others (Custom Name)') {
-                            if (ROOM_CATEGORY_OPTIONS.includes(updated[idx].name)) {
-                              updated[idx].name = '';
-                            }
-                          } else {
-                            updated[idx].name = val;
-                          }
-                          setDraftRooms(updated);
-                        }}
-                        className="w-full text-xs p-2.5 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl font-semibold focus:outline-hidden"
-                      >
-                        {ROOM_CATEGORY_OPTIONS.map((cat) => (
-                          <option key={cat} value={cat}>{cat}</option>
-                        ))}
-                      </select>
-                      {(!ROOM_CATEGORY_OPTIONS.includes(room.name) || room.name === '' || room.name === 'Others (Custom Name)') && (
-                        <input
-                          type="text"
-                          placeholder="Type custom room category name (e.g. Deluxe Balcony Suite)"
-                          value={room.name === 'Others (Custom Name)' ? '' : room.name}
-                          onChange={(e) => {
-                            const updated = [...draftRooms];
-                            updated[idx].name = e.target.value;
-                            setDraftRooms(updated);
-                          }}
-                          className="mt-2 w-full text-xs p-2 bg-white border border-[#4682B4] rounded-xl font-semibold focus:outline-hidden"
-                        />
-                      )}
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-[#1B365D] mb-1">Monthly Rent per Bed (₱)</label>
-                      <input
-                        type="number"
-                        value={room.monthlyRent}
-                        onChange={(e) => {
-                          const updated = [...draftRooms];
-                          updated[idx].monthlyRent = parseInt(e.target.value, 10) || 0;
-                          updated[idx].securityDeposit = parseInt(e.target.value, 10) || 0;
-                          setDraftRooms(updated);
-                        }}
-                        className="w-full text-xs p-2.5 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl font-semibold"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-bold text-[#1B365D] mb-1">Total Beds</label>
-                      <input
-                        type="number"
-                        min={1}
-                        value={room.totalBeds}
-                        onChange={(e) => {
-                          const val = parseInt(e.target.value, 10) || 1;
-                          const updated = [...draftRooms];
-                          updated[idx].totalBeds = val;
-                          updated[idx].availableBeds = Math.max(0, val - updated[idx].occupiedBeds);
-                          setDraftRooms(updated);
-                        }}
-                        className="w-full text-xs p-2 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl text-center font-bold"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-[#1B365D] mb-1">Occupied Beds</label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={room.totalBeds}
-                        value={room.occupiedBeds}
-                        onChange={(e) => {
-                          const occ = Math.min(room.totalBeds, Math.max(0, parseInt(e.target.value, 10) || 0));
-                          const updated = [...draftRooms];
-                          updated[idx].occupiedBeds = occ;
-                          updated[idx].availableBeds = room.totalBeds - occ;
-                          setDraftRooms(updated);
-                        }}
-                        className="w-full text-xs p-2 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl text-center font-bold"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-[#1B365D] mb-1">Available Beds</label>
-                      <input
-                        type="number"
-                        disabled
-                        value={room.availableBeds}
-                        className="w-full text-xs p-2 bg-sky-50 border border-sky-300 rounded-xl font-bold text-center text-[#4682B4]"
-                      />
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
 
             {/* SECTION 10: HOST LEGAL PROOF FOR VERIFICATION */}
-            <div className="p-4 sm:p-5 bg-[#F6F9FB] rounded-3xl border border-[#CFDEEA] space-y-4">
+            <div id="wizard-verify" className="scroll-mt-24 p-4 sm:p-5 bg-[#F6F9FB] rounded-2xl border border-[#CFDEEA] space-y-4">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-[#4682B4]" />
                 <h4 className="text-xs font-black text-[#1B365D] uppercase tracking-wider">
@@ -2837,59 +3129,83 @@ export const HostDashboard: React.FC<Props> = ({
                   )}
                 </div>
 
-                <div>
-                  <label className="block text-[11px] font-bold text-[#1B365D] mb-1">Government ID for Verification</label>
-                  <select
-                    value={draftIdType}
-                    onChange={(e) => setDraftIdType(e.target.value)}
-                    className="w-full text-xs p-2.5 bg-white border border-[#CFDEEA] rounded-xl focus:outline-hidden"
-                  >
-                    <option value="Philippine National ID">Philippine National ID (PhilID)</option>
-                    <option value="LTO Driver's License">LTO Driver's License</option>
-                    <option value="Philippine Passport">Philippine Passport</option>
-                    <option value="Unified Multi-Purpose ID (UMID)">UMID</option>
-                    <option value="PRC Professional License">PRC License</option>
-                  </select>
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] font-bold text-[#1B365D]">Government ID Verification</label>
+                  <div className="p-3 bg-[#EAF2F8]/80 border border-[#CFDEEA] rounded-xl flex items-start gap-2.5">
+                    <Smartphone className="w-4 h-4 text-[#1B365D] shrink-0 mt-0.5" />
+                    <div className="text-[11px] text-[#1B365D] leading-relaxed">
+                      <span className="font-bold block">Scan your ID in the Balay-Inn mobile app</span>
+                      <span className="text-[#4A6B82]">
+                        To add identity documents or scan a government ID, please log in to the Balay-Inn mobile app using this same account.
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
 
           </div>
 
-          {/* Form Actions */}
-          <div className="flex flex-col sm:flex-row items-center gap-3 pt-4 border-t border-[#EAF2F8]">
-            <button
-              type="button"
-              onClick={handleCancelEdit}
-              className="w-full sm:w-auto py-3 px-6 bg-gray-100 hover:bg-gray-200 text-[#4A6B82] rounded-2xl font-bold text-xs transition-colors cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={isSubmittingDraft}
-              className="w-full sm:flex-1 py-3 px-6 bg-[#1B365D] hover:bg-[#132846] text-white rounded-2xl font-bold text-xs shadow-md transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-75 disabled:cursor-not-allowed"
-            >
-              {isSubmittingDraft ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin text-[#5B9BD5]" />
-                  <span>{editingListingId ? 'Saving Changes...' : 'Submitting Property...'}</span>
-                </>
-              ) : (
-                <>
-                  <Send className="w-4 h-4 text-[#5B9BD5]" />
-                  <span>{editingListingId ? '✓ Save & Update Property Details' : 'Submit Property for Verification'}</span>
-                </>
-              )}
-            </button>
+          {/* Form Actions & Submission Progress Bar */}
+          <div className="pt-4 border-t border-[#EAF2F8] space-y-3">
+            {isSubmittingDraft && (
+              <div className="p-3.5 bg-[#EAF2F8] border border-[#CFDEEA] rounded-2xl space-y-2 animate-in fade-in" role="status" aria-live="polite">
+                <div className="flex items-center justify-between text-xs font-semibold text-[#1B365D]">
+                  <span className="flex items-center gap-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#4682B4]" />
+                    <span>{submitStatusLabel || (editingListingId ? 'Saving changes...' : 'Submitting property...')}</span>
+                  </span>
+                  <span className="text-[#4682B4] tabular-nums">{submitProgress}%</span>
+                </div>
+                <div className="w-full h-2.5 bg-white rounded-full overflow-hidden border border-[#CFDEEA]">
+                  <div
+                    className="h-full bg-[#1B365D] rounded-full transition-all duration-300 ease-out"
+                    style={{ width: `${Math.max(8, submitProgress)}%` }}
+                  />
+                </div>
+                <p className="text-[11px] text-[#4A6B82]">
+                  {editingListingId
+                    ? 'Updating your listing details...'
+                    : 'Please wait while we save your property. A notification will be sent in the app when it is live.'}
+                </p>
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row items-center gap-3">
+              <button
+                type="button"
+                onClick={handleCancelEdit}
+                disabled={isSubmittingDraft}
+                className="w-full sm:w-auto py-3 px-6 bg-gray-100 hover:bg-gray-200 disabled:opacity-60 text-[#4A6B82] rounded-2xl font-bold text-xs transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmittingDraft}
+                className="w-full sm:flex-1 py-3 px-6 bg-[#1B365D] hover:bg-[#132846] text-white rounded-2xl font-bold text-xs shadow-md transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-75 disabled:cursor-not-allowed"
+              >
+                {isSubmittingDraft ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin text-[#5B9BD5]" />
+                    <span>{editingListingId ? 'Saving Changes...' : 'Submitting Property...'}</span>
+                  </>
+                ) : (
+                  <>
+                    <Send className="w-4 h-4 text-[#5B9BD5]" />
+                    <span>{editingListingId ? '✓ Save & Update Property Details' : 'Submit Property for Verification'}</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </form>
       )}
 
       {/* Delete Property Confirmation Modal */}
       {listingToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-red-200 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto animate-in fade-in">
+          <div className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-6 shadow-2xl border border-red-200 space-y-4 my-auto">
             <div className="w-12 h-12 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center mx-auto">
               <Trash2 className="w-6 h-6" />
             </div>
@@ -2958,8 +3274,8 @@ export const HostDashboard: React.FC<Props> = ({
         const rooms = listing?.rooms || [];
 
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
-            <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-[#CFDEEA] animate-in zoom-in-95 duration-200">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-200">
+            <div className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-6 space-y-4 shadow-2xl border border-[#CFDEEA] animate-in zoom-in-95 duration-200 my-auto">
               <div className="flex items-center justify-between border-b border-[#EAF2F8] pb-3">
                 <div className="flex items-center gap-2">
                   <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">

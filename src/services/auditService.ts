@@ -12,7 +12,6 @@ export async function createAuditLog(payload: Partial<AuditLog>): Promise<AuditL
 
   if (error || !data) {
     console.warn('createAuditLog warning:', error?.message);
-    // Non-blocking for critical UI flow
     return {
       id: 'local-' + Date.now(),
       timestamp: new Date().toISOString(),
@@ -21,7 +20,7 @@ export async function createAuditLog(payload: Partial<AuditLog>): Promise<AuditL
       actorRole: payload.actorRole || 'renter',
       action: payload.action || 'ACTION',
       targetId: payload.targetId || '',
-      targetType: payload.targetType || 'listing',
+      targetType: payload.targetType || 'property',
       details: payload.details || '',
     };
   }
@@ -34,7 +33,7 @@ export async function getAuditLogs(): Promise<AuditLog[]> {
     const { data, error } = await supabase
       .from('audit_logs')
       .select('*')
-      .order('timestamp', { ascending: false })
+      .order('created_at', { ascending: false })
       .limit(100);
 
     if (error || !data) return [];

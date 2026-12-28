@@ -59,7 +59,7 @@ export const ContactCompletionModal: React.FC<Props> = ({
       const updated: UserProfile = {
         ...user,
         phone: contactNo.trim(),
-        isPhoneVerified: true,
+        isPhoneVerified: false,
       };
 
       setSuccessMsg('Contact number saved successfully!');
@@ -77,8 +77,8 @@ export const ContactCompletionModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl max-w-sm w-full p-5 sm:p-6 shadow-2xl border border-[#CFDEEA] animate-in zoom-in-95 duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-200">
+      <div className="bg-white rounded-3xl max-w-sm w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-6 shadow-2xl border border-[#CFDEEA] animate-in zoom-in-95 duration-200 my-auto">
         
         {/* Header with Exit Button */}
         <div className="flex items-center justify-between mb-3">

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, AlertOctagon, CheckCircle2, Shield } from 'lucide-react';
 import { BoardingHouseListing, UserProfile, ListingReport } from '../types';
 import { storageService } from '../services/storage';
+import { createListingReport } from '../services/reportService';
 
 interface Props {
   listing: BoardingHouseListing;
@@ -20,6 +21,7 @@ export const ReportModal: React.FC<Props> = ({
   const [details, setDetails] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const reasonsList: { value: ListingReport['reason']; title: string; desc: string }[] = [
     {
@@ -54,12 +56,14 @@ export const ReportModal: React.FC<Props> = ({
     },
   ];
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!details.trim() || isSubmitting) return;
     setIsSubmitting(true);
+    setSubmitError(null);
 
     try {
-      storageService.submitReport({
+      await createListingReport({
         listingId: listing.id,
         listingTitle: listing.title,
         hostId: listing.hostId,
@@ -69,20 +73,31 @@ export const ReportModal: React.FC<Props> = ({
         details: details.trim(),
       });
 
+      storageService.recordAudit({
+        actorId: currentUser.id,
+        actorName: currentUser.name || 'Renter',
+        actorRole: currentUser.role,
+        action: 'SUBMIT_LISTING_REPORT',
+        targetId: listing.id,
+        targetType: 'report',
+        details: `Reported listing '${listing.title}' for '${reason}'.`,
+      });
+
       setSubmitted(true);
       setTimeout(() => {
         onSuccess();
         onClose();
       }, 1800);
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      console.error('Report submission failed:', err);
+      setSubmitError(err?.message || 'Could not submit your report right now. Please try again.');
       setIsSubmitting(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-      <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-[#CFDEEA] animate-in fade-in zoom-in-95 duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-6 shadow-2xl border border-[#CFDEEA] animate-in fade-in zoom-in-95 duration-200 my-auto">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2.5">
             <div className="w-10 h-10 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center">
@@ -108,7 +123,7 @@ export const ReportModal: React.FC<Props> = ({
             </div>
             <h4 className="font-bold text-base text-[#1B365D]">Report Ingested for Review</h4>
             <p className="text-xs text-[#4A6B82]">
-              Thank you for keeping Lapu-Lapu City boarding houses safe. Our moderation team has queued this listing for immediate audit.
+              Thank you for keeping Visayas boarding houses safe. Our moderation team has queued this listing for immediate audit.
             </p>
           </div>
         ) : (
@@ -160,6 +175,12 @@ export const ReportModal: React.FC<Props> = ({
                 className="w-full text-xs p-2.5 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl focus:outline-hidden focus:border-[#4682B4] resize-none"
               />
             </div>
+
+            {submitError && (
+              <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+                {submitError}
+              </div>
+            )}
 
             <div className="flex gap-2 pt-1">
               <button

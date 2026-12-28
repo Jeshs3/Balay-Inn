@@ -257,14 +257,38 @@ export function getCharacterAvatar(idOrUrl?: string): CharacterAvatarInfo {
 }
 
 /**
- * Returns a safe SVG image URL for the given user's avatar.
+ * Returns true if the avatar string is a real uploaded photo URL rather than a built-in SVG preset.
+ */
+export function isCustomPhotoUrl(avatar?: string): boolean {
+  if (!avatar) return false;
+  const trimmed = avatar.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('data:image/svg')) return false;
+  return (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('data:image/') ||
+    trimmed.startsWith('blob:')
+  );
+}
+
+/**
+ * Returns a safe image URL for the given user's avatar (supports Supabase Storage URLs,
+ * OAuth photo URLs, base64 image data URLs, and built-in character SVG presets).
  */
 export function getAvatarUrl(avatar?: string, role?: string): string {
-  if (avatar && avatar.startsWith('data:image/svg')) {
-    return avatar;
+  const trimmed = (avatar || '').trim();
+  if (
+    trimmed &&
+    (trimmed.startsWith('https://') ||
+      trimmed.startsWith('http://') ||
+      trimmed.startsWith('data:image/') ||
+      trimmed.startsWith('blob:'))
+  ) {
+    return trimmed;
   }
-  if (avatar && CHARACTER_AVATARS.some(c => c.id === avatar)) {
-    return getCharacterAvatar(avatar).svgDataUri;
+  if (trimmed && CHARACTER_AVATARS.some(c => c.id === trimmed)) {
+    return getCharacterAvatar(trimmed).svgDataUri;
   }
   if (role === 'host') return CHARACTER_AVATARS[1].svgDataUri;
   if (role === 'admin') return CHARACTER_AVATARS[6].svgDataUri;

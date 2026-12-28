@@ -3,19 +3,37 @@ import {
   ShieldAlert, ShieldCheck, CheckCircle2, XCircle, AlertTriangle, 
   FileText, MapPin, Eye, Clock, UserCheck, FileCheck, History, 
   Filter, Ban, Check, ArrowLeft, Lock, LogOut, Key, Search, RefreshCw,
-  Mail, Loader2
+  Mail, Loader2, ExternalLink
 } from 'lucide-react';
-import { BoardingHouseListing, UserProfile, ListingReport, AuditLog } from '../types';
-import { storageService, DEMO_USERS } from '../services/storage';
-import { signInWithSupabaseAuth } from '../services/userService';
+import { BoardingHouseListing, UserProfile, ListingReport, AuditLog, VerificationDocument } from '../types';
+import { storageService } from '../services/storage';
+import {
+  getVerificationDocumentsForProperty,
+  getAllVerificationDocuments,
+  reviewVerificationDocument,
+} from '../services/verificationDocumentService';
+import { getAdminReports, resolveReport as resolveReportInDb } from '../services/reportService';
+import { createNotification } from '../services/notificationService';
+import { isValidUuid } from '../services/mappers';
+import { signInWithSupabaseAuth, checkAdminMembership } from '../services/userService';
+import { supabase } from '../lib/supabaseClient';
 import { formatCapitalizedName } from '../utils/nameFormatter';
 import { toFriendlyErrorMessage } from '../utils/friendlyError';
 import { BalayInnLogo } from '../components/icons/BalayInnLogo';
 
+function isSafeHttpUrl(url?: string | null): boolean {
+  if (!url) return false;
+  return /^https?:\/\//i.test(url.trim());
+}
+
+function isPendingVerificationDoc(status?: string | null): boolean {
+  const s = String(status || 'pending').trim().toLowerCase();
+  return s === 'pending' || s === 'under_review' || s === 'submitted';
+}
+
 export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } = {}) {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    return sessionStorage.getItem('bh_admin_auth') === 'true';
-  });
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [isCheckingSession, setIsCheckingSession] = useState<boolean>(true);
   const [adminEmail, setAdminEmail] = useState('');
   const [passcode, setPasscode] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -51,17 +69,62 @@ export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } =
   const [checkDetails, setCheckDetails] = useState(true);
   const [reviewNote, setReviewNote] = useState('');
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [reasonModal, setReasonModal] = useState<{
+    title: string;
+    label: string;
+    confirmText: string;
+    onConfirm: (reason: string) => Promise<void> | void;
+  } | null>(null);
+  const [reasonInput, setReasonInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [reviewDocs, setReviewDocs] = useState<VerificationDocument[]>([]);
+  const [isLoadingDocs, setIsLoadingDocs] = useState(false);
+  const [isSavingAction, setIsSavingAction] = useState(false);
+  const [verificationDocs, setVerificationDocs] = useState<VerificationDocument[]>([]);
+  const [verificationDocsError, setVerificationDocsError] = useState<string | null>(null);
+  const [reportsError, setReportsError] = useState<string | null>(null);
+  const [docStatusFilter, setDocStatusFilter] = useState<'pending' | 'all' | 'approved' | 'needs_changes' | 'rejected'>('pending');
+  const [reportStatusFilter, setReportStatusFilter] = useState<'all' | 'pending' | 'resolved'>('all');
+  const [selectedDoc, setSelectedDoc] = useState<VerificationDocument | null>(null);
+  const [docAdminNote, setDocAdminNote] = useState('');
 
   const refreshData = async () => {
     setIsRefreshing(true);
+    setVerificationDocsError(null);
+    setReportsError(null);
     try {
-      await storageService.refreshListingsFromSupabase();
-      await storageService.refreshReportsFromSupabase();
+      const [listingsResult, reportsResult, docsResult] = await Promise.allSettled([
+        storageService.refreshListingsFromSupabase(),
+        getAdminReports(),
+        getAllVerificationDocuments(),
+      ]);
       await storageService.refreshAuditLogsFromSupabase();
-      setAllListings(storageService.getListings('admin', adminUser.id));
-      setReports(storageService.getReports('admin'));
+
+      if (listingsResult.status === 'fulfilled') {
+        setAllListings(storageService.getListings('admin', adminUser.id));
+      } else {
+        console.warn('Failed to refresh listings:', listingsResult.reason);
+        setAllListings(storageService.getListings('admin', adminUser.id));
+      }
+
+      if (reportsResult.status === 'fulfilled') {
+        setReports(reportsResult.value);
+      } else {
+        const msg = reportsResult.reason?.message || 'Unable to load reports from Supabase.';
+        console.warn('Failed to refresh reports:', reportsResult.reason);
+        setReportsError(msg);
+      }
+
+      if (docsResult.status === 'fulfilled') {
+        setVerificationDocs(docsResult.value);
+      } else {
+        const msg = docsResult.reason?.message || 'Unable to load verification_documents from Supabase.';
+        console.warn('Failed to refresh verification_documents:', docsResult.reason);
+        setVerificationDocsError(msg);
+      }
+
       setAuditLogs(storageService.getAuditLogs('admin'));
     } catch (err) {
       console.warn('Failed to sync from Supabase:', err);
@@ -69,6 +132,69 @@ export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } =
       setIsRefreshing(false);
     }
   };
+
+  useEffect(() => {
+    let active = true;
+    const verifyAdminSession = async () => {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.user) {
+          sessionStorage.removeItem('bh_admin_auth');
+          if (active) {
+            setIsAuthenticated(false);
+            setIsCheckingSession(false);
+          }
+          return;
+        }
+        const isMember = await checkAdminMembership(session.user.id);
+        const { data: profileRow } = await supabase
+          .from('user_profiles')
+          .select('*')
+          .eq('user_id', session.user.id)
+          .maybeSingle();
+
+        const profileRoleRaw = String(profileRow?.role || '').trim().toLowerCase();
+        const appMetaRoleRaw = String(session.user.app_metadata?.role || '').trim().toLowerCase();
+        const hasAdminRole = Boolean(
+          isMember ||
+            profileRoleRaw === 'admin' ||
+            appMetaRoleRaw === 'admin' ||
+            profileRow?.is_admin === true ||
+            session.user.app_metadata?.is_admin === true
+        );
+        if (!hasAdminRole) {
+          sessionStorage.removeItem('bh_admin_auth');
+          if (active) {
+            setIsAuthenticated(false);
+            setIsCheckingSession(false);
+          }
+          return;
+        }
+        if (active) {
+          setAdminUser((prev) => ({
+            ...prev,
+            id: session.user.id,
+            name: profileRow?.full_name || profileRow?.name || prev.name,
+            email: profileRow?.email || session.user.email || prev.email,
+            role: 'admin',
+            isHost: false,
+          }));
+          setIsAuthenticated(true);
+          setIsCheckingSession(false);
+        }
+      } catch {
+        sessionStorage.removeItem('bh_admin_auth');
+        if (active) {
+          setIsAuthenticated(false);
+          setIsCheckingSession(false);
+        }
+      }
+    };
+    verifyAdminSession();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (isAuthenticated) {
@@ -107,8 +233,12 @@ export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } =
       }
 
       if (result.user.role !== 'admin') {
+        try {
+          await supabase.auth.signOut();
+        } catch {}
+        sessionStorage.removeItem('bh_admin_auth');
         setIsLoading(false);
-        setAuthError('Access denied: This account does not possess municipal administrator privileges.');
+        setAuthError('This account does not have administrator access. Please sign in with the admin account used on the Balay-Inn mobile app.');
         return;
       }
 
@@ -124,26 +254,57 @@ export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } =
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     sessionStorage.removeItem('bh_admin_auth');
+    try {
+      await supabase.auth.signOut();
+    } catch {}
     setIsAuthenticated(false);
   };
 
-  const pendingListings = allListings.filter(l => l.status === 'unverified' || l.status === 'pending_verification' || l.status === 'draft');
-  const pendingReports = reports.filter(r => r.status === 'pending_review');
+  const pendingDocs = verificationDocs.filter((d) => isPendingVerificationDoc(d.status));
+  const filteredDocs = verificationDocs.filter((d) => {
+    const s = String(d.status || 'pending').trim().toLowerCase();
+    if (docStatusFilter === 'all') return true;
+    if (docStatusFilter === 'pending') return isPendingVerificationDoc(s);
+    return s === docStatusFilter;
+  });
 
-  const handleOpenReview = (listing: BoardingHouseListing) => {
+  const pendingReports = reports.filter(r => r.status === 'pending_review');
+  const filteredReports = reports.filter((r) => {
+    if (reportStatusFilter === 'all') return true;
+    if (reportStatusFilter === 'pending') return r.status === 'pending_review';
+    return r.status !== 'pending_review';
+  });
+
+  const handleOpenReview = async (listing: BoardingHouseListing) => {
     setSelectedReviewListing(listing);
-    setCheckIdentity(listing.verifications.hostIdentity || true);
-    setCheckAuth(listing.verifications.authorizationToList || false);
-    setCheckLocation(listing.verifications.propertyLocation || false);
-    setCheckDetails(listing.verifications.listingDetails || false);
-    setReviewNote('');
+    setCheckIdentity(Boolean(listing.verifications.hostIdentity));
+    setCheckAuth(Boolean(listing.verifications.authorizationToList));
+    setCheckLocation(Boolean(listing.verifications.propertyLocation));
+    setCheckDetails(Boolean(listing.verifications.listingDetails));
+    setReviewNote(listing.adminChangeRequestNote || '');
+    setReviewDocs([]);
+    setIsLoadingDocs(true);
+    try {
+      const docs = await getVerificationDocumentsForProperty(listing.id);
+      setReviewDocs(docs);
+    } catch {
+      setReviewDocs([]);
+    } finally {
+      setIsLoadingDocs(false);
+    }
+  };
+
+  const showError = (msg: string) => {
+    setActionError(msg);
+    setTimeout(() => setActionError(null), 5000);
   };
 
   const handleDecideVerification = async (decision: 'approve' | 'needs_changes' | 'suspend') => {
-    if (!selectedReviewListing) return;
+    if (!selectedReviewListing || isSavingAction) return;
 
+    setIsSavingAction(true);
     try {
       await storageService.adminDecideVerification(
         selectedReviewListing.id,
@@ -169,41 +330,140 @@ export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } =
       );
 
       setSelectedReviewListing(null);
+      setReviewDocs([]);
       setTimeout(() => setActionFeedback(null), 4000);
       await refreshData();
     } catch (err: any) {
-      alert(err.message || 'Action failed');
+      showError(err.message || 'Action failed');
+    } finally {
+      setIsSavingAction(false);
     }
   };
 
-  const handleResolveReport = (reportId: string, action: 'suspend_listing' | 'dismiss') => {
+  const handleOpenDocReview = (doc: VerificationDocument) => {
+    setSelectedDoc(doc);
+    setDocAdminNote(doc.adminNotes || '');
+  };
+
+  const handleReviewDoc = async (status: 'approved' | 'needs_changes' | 'rejected') => {
+    if (!selectedDoc || isSavingAction) return;
+    setIsSavingAction(true);
     try {
-      const note = prompt(
+      const updated = await reviewVerificationDocument(selectedDoc.id, status, docAdminNote.trim() || undefined);
+      setVerificationDocs((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+
+      if (isValidUuid(selectedDoc.userId)) {
+        const label =
+          status === 'approved'
+            ? 'Verification Document Approved'
+            : status === 'needs_changes'
+            ? 'Verification Document Needs Updates'
+            : 'Verification Document Rejected';
+        const notePart = docAdminNote.trim() ? ` Note: ${docAdminNote.trim()}` : '';
+        createNotification({
+          userId: selectedDoc.userId,
+          propertyId: isValidUuid(selectedDoc.propertyId) ? selectedDoc.propertyId : undefined,
+          senderId: isValidUuid(adminUser.id) ? adminUser.id : undefined,
+          recipientRole: 'host',
+          title: label,
+          message: `Your ${selectedDoc.documentType} submission was marked as ${status.replace(/_/g, ' ')}.${notePart}`,
+          category: 'VERIFICATION',
+        }).catch((err) => console.warn('[Doc review notification]', err));
+      }
+
+      await storageService.recordAudit({
+        actorId: adminUser.id,
+        actorName: adminUser.name,
+        actorRole: 'admin',
+        action: `DOC_REVIEW_${status.toUpperCase()}`,
+        targetId: selectedDoc.id,
+        targetType: 'verification_document',
+        details: `Marked ${selectedDoc.documentType} as ${status.toUpperCase()}.${docAdminNote.trim() ? ` Note: ${docAdminNote.trim()}` : ''}`,
+      });
+
+      setActionFeedback(`Document "${selectedDoc.documentType}" marked as ${status.replace(/_/g, ' ')}.`);
+      setSelectedDoc(null);
+      setDocAdminNote('');
+      setTimeout(() => setActionFeedback(null), 4000);
+      await refreshData();
+    } catch (err: any) {
+      showError(err.message || 'Could not update verification document.');
+    } finally {
+      setIsSavingAction(false);
+    }
+  };
+
+  const handleResolveReport = (report: ListingReport, action: 'suspend_listing' | 'dismiss') => {
+    setReasonInput('');
+    setReasonModal({
+      title: action === 'suspend_listing' ? 'Suspend Reported Listing' : 'Dismiss Report',
+      label:
         action === 'suspend_listing'
           ? 'Enter administrative reason for suspending listing:'
-          : 'Enter reason for dismissing report:'
-      );
-      if (note === null) return;
+          : 'Enter reason for dismissing report:',
+      confirmText: action === 'suspend_listing' ? 'Confirm Suspension' : 'Dismiss Report',
+      onConfirm: async (note) => {
+        try {
+          const nextDbStatus = action === 'suspend_listing' ? 'ACTIONED' : 'DISMISSED';
+          await resolveReportInDb(report.id, nextDbStatus, note || undefined, adminUser.id);
 
-      storageService.resolveReport(reportId, action, note, adminUser);
-      setActionFeedback(`Report marked as: ${action}`);
-      setTimeout(() => setActionFeedback(null), 3000);
-      refreshData();
-    } catch (err: any) {
-      alert(err.message || 'Action failed');
-    }
+          if (action === 'suspend_listing' && report.listingId) {
+            const matchedListing = allListings.find((l) => l.id === report.listingId);
+            if (matchedListing) {
+              await storageService.adminToggleSuspension(
+                report.listingId,
+                true,
+                `Suspended following report: ${note || report.reason}`,
+                adminUser
+              );
+            }
+          }
+
+          await storageService.recordAudit({
+            actorId: adminUser.id,
+            actorName: adminUser.name,
+            actorRole: 'admin',
+            action: 'RESOLVE_REPORT',
+            targetId: report.id,
+            targetType: 'report',
+            details: `Action: ${action}. Target: ${report.listingId}. Note: ${note || 'None'}`,
+          });
+
+          setActionFeedback(`Report marked as: ${action.replace(/_/g, ' ')}`);
+          setTimeout(() => setActionFeedback(null), 3000);
+          await refreshData();
+        } catch (err: any) {
+          showError(err.message || 'Action failed');
+        }
+      },
+    });
   };
 
-  const handleToggleListingStatus = (listingId: string, suspend: boolean) => {
+  const handleToggleListingStatus = async (listingId: string, suspend: boolean) => {
+    if (isSavingAction) return;
+    setIsSavingAction(true);
     try {
-      storageService.adminToggleSuspension(listingId, suspend, 'Status adjusted by admin portal', adminUser);
+      await storageService.adminToggleSuspension(listingId, suspend, 'Status adjusted by admin portal', adminUser);
       setActionFeedback(`Listing status updated to ${suspend ? 'suspended' : 'approved'}`);
       setTimeout(() => setActionFeedback(null), 3000);
-      refreshData();
+      await refreshData();
     } catch (err: any) {
-      alert(err.message || 'Action failed');
+      showError(err.message || 'Action failed');
+    } finally {
+      setIsSavingAction(false);
     }
   };
+
+  if (isCheckingSession) {
+    return (
+      <div className="min-h-screen bg-slate-900 text-slate-100 flex items-center justify-center p-4 font-sans">
+        <div className="flex items-center gap-2 text-xs text-slate-300 font-semibold">
+          <Loader2 className="w-4 h-4 animate-spin text-purple-400" />
+          <span>Verifying administrator session...</span>
+        </div>
+      </div>
+    );
+  }
 
   // If not authenticated, render dedicated administrative login screen
   if (!isAuthenticated) {
@@ -221,14 +481,14 @@ export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } =
               Balay-Inn Admin &amp; Verification Desk
             </h1>
             <p className="text-xs text-slate-400">
-              Dedicated portal for municipal regulatory review, landlord audit, and anti-scam oversight.
+              Sign in with the same Balay-Inn administrator email and password used in the mobile app.
             </p>
           </div>
 
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
               <label className="text-xs font-semibold text-slate-300 block mb-1.5">
-                Authorized Municipal Admin Email
+                Administrator Email
               </label>
               <div className="relative">
                 <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -245,7 +505,7 @@ export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } =
 
             <div>
               <label className="text-xs font-semibold text-slate-300 block mb-1.5">
-                Municipal Administrator Password
+                Administrator Password
               </label>
               <div className="relative">
                 <Key className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -369,9 +629,9 @@ export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } =
           >
             <ShieldCheck className="w-4 h-4" />
             <span>Pending Verifications</span>
-            {pendingListings.length > 0 && (
+            {pendingDocs.length > 0 && (
               <span className="px-1.5 py-0.5 rounded-full bg-purple-900 text-purple-200 text-[10px]">
-                {pendingListings.length}
+                {pendingDocs.length}
               </span>
             )}
           </button>
@@ -436,147 +696,317 @@ export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } =
           </div>
         )}
 
-        {/* Tab 1: Pending Verifications */}
+        {actionError && (
+          <div className="p-3 bg-red-950/80 border border-red-500/40 rounded-2xl text-xs text-red-200 font-semibold flex items-center gap-2 animate-in fade-in">
+            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+        )}
+
+        {/* Tab 1: Pending Verifications (from public.verification_documents) */}
         {activeTab === 'verifications' && (
           <div className="space-y-4">
-            <div className="bg-slate-900 p-4 rounded-2xl border border-slate-800 flex items-center justify-between">
+            <div className="bg-slate-900 p-4 rounded-2xl border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h3 className="font-bold text-sm text-white">Pending Landlord Submissions</h3>
+                <h3 className="font-bold text-sm text-white">Verification Documents Queue</h3>
                 <p className="text-xs text-slate-400">
-                  Inspect legal proof (Gov ID, Land Title Deed / SPA, Address) before approving onto search.
+                  Pulled live from <span className="text-slate-300 font-semibold">verification_documents</span>. Inspect submitted proof files and approve or request updates.
                 </p>
               </div>
-              <span className="text-xs font-bold text-purple-400">
-                {pendingListings.length} awaiting inspection
+              <span className="text-xs font-bold text-purple-400 shrink-0">
+                {pendingDocs.length} pending · {verificationDocs.length} total
               </span>
             </div>
 
-            {pendingListings.length === 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(['pending', 'all', 'approved', 'needs_changes', 'rejected'] as const).map((statusKey) => (
+                <button
+                  key={statusKey}
+                  type="button"
+                  onClick={() => setDocStatusFilter(statusKey)}
+                  className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                    docStatusFilter === statusKey
+                      ? 'bg-purple-600 text-white'
+                      : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'
+                  }`}
+                >
+                  {statusKey === 'pending'
+                    ? `Pending (${pendingDocs.length})`
+                    : statusKey === 'all'
+                    ? `All (${verificationDocs.length})`
+                    : statusKey.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}
+                </button>
+              ))}
+            </div>
+
+            {verificationDocsError && (
+              <div className="p-3 bg-red-950/70 border border-red-500/40 rounded-2xl text-xs text-red-200 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                <span>{verificationDocsError}</span>
+              </div>
+            )}
+
+            {filteredDocs.length === 0 ? (
               <div className="bg-slate-900/60 p-8 rounded-3xl border border-slate-800 text-center space-y-2">
                 <CheckCircle2 className="w-10 h-10 text-sky-400 mx-auto" />
-                <h4 className="font-bold text-sm text-white">All Clear! No Pending Submissions</h4>
+                <h4 className="font-bold text-sm text-white">
+                  {docStatusFilter === 'pending'
+                    ? 'All Clear! No Pending Verification Documents'
+                    : 'No Matching Verification Documents'}
+                </h4>
                 <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                  All submitted boarding house listings have been audited. Check back when hosts submit new properties.
+                  {verificationDocs.length === 0
+                    ? 'No rows were returned from verification_documents yet. Check again when hosts upload proof documents.'
+                    : 'Try switching the status filter above to view reviewed documents.'}
                 </p>
               </div>
             ) : (
               <div className="space-y-3">
-                {pendingListings.map((listing) => (
-                  <div
-                    key={listing.id}
-                    className="bg-slate-900 rounded-2xl border border-slate-800 p-4 space-y-3"
-                  >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h4 className="font-extrabold text-base text-white">{listing.title}</h4>
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-950 text-amber-300 border border-amber-800">
-                            Pending Audit
+                {filteredDocs.map((doc) => {
+                  const matchedListing = doc.propertyId
+                    ? allListings.find((l) => l.id === doc.propertyId)
+                    : undefined;
+                  const normalizedStatus = String(doc.status || 'pending').trim().toLowerCase();
+                  const statusClass =
+                    normalizedStatus === 'approved'
+                      ? 'bg-emerald-950 text-sky-300 border border-sky-800/50'
+                      : normalizedStatus === 'rejected'
+                      ? 'bg-red-950 text-red-300 border border-red-800/50'
+                      : normalizedStatus === 'needs_changes'
+                      ? 'bg-amber-950 text-amber-300 border border-amber-800/50'
+                      : 'bg-purple-950 text-purple-200 border border-purple-700/60';
+                  const hasSafeUrl = isSafeHttpUrl(doc.documentUrl);
+
+                  return (
+                    <div
+                      key={doc.id}
+                      className="bg-slate-900 rounded-2xl border border-slate-800 p-4 space-y-3"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h4 className="font-extrabold text-sm sm:text-base text-white">
+                              {doc.documentType}
+                            </h4>
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${statusClass}`}>
+                              {normalizedStatus.replace(/_/g, ' ')}
+                            </span>
+                            <span className="text-[11px] text-slate-400">
+                              Submitted {new Date(doc.createdAt).toLocaleDateString()}
+                            </span>
+                          </div>
+                          {matchedListing ? (
+                            <p className="text-xs text-slate-400 flex items-center gap-1 mt-0.5">
+                              <MapPin className="w-3.5 h-3.5 text-purple-400" />
+                              <span>
+                                {matchedListing.title} · {matchedListing.barangay}, {matchedListing.city} · Host: {matchedListing.hostName}
+                              </span>
+                            </p>
+                          ) : (
+                            <p className="text-xs text-slate-500 mt-0.5">
+                              {doc.propertyId ? `Property ID: ${doc.propertyId}` : 'Account-level verification'}
+                              {doc.userId ? ` · User ID: ${doc.userId}` : ''}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {hasSafeUrl && (
+                            <a
+                              href={doc.documentUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="py-1.5 px-3 bg-slate-800 hover:bg-slate-700 text-sky-300 rounded-xl text-xs font-semibold inline-flex items-center gap-1 transition-colors"
+                            >
+                              <span>View File</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                          <button
+                            onClick={() => handleOpenDocReview(doc)}
+                            className="py-1.5 px-4 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                          >
+                            Review
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-800 text-xs">
+                        <div>
+                          <span className="text-[10px] text-slate-500 block uppercase">Document Reference</span>
+                          <span className="text-slate-300 font-medium truncate block">
+                            {doc.documentUrl || 'No file attached'}
                           </span>
                         </div>
-                        <p className="text-xs text-slate-400 flex items-center gap-1 mt-0.5">
-                          <MapPin className="w-3.5 h-3.5 text-purple-400" />
-                          <span>{listing.barangay}, {listing.city} · Host: {listing.hostName}</span>
-                        </p>
-                      </div>
-
-                      <button
-                        onClick={() => handleOpenReview(listing)}
-                        className="py-1.5 px-4 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-bold transition-colors self-start sm:self-auto shadow-xs"
-                      >
-                        Inspect Proof &amp; Audit
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-800 text-xs">
-                      <div>
-                        <span className="text-[10px] text-slate-500 block uppercase">ID Document</span>
-                        <span className="text-slate-300 font-semibold">{listing.privateVerification?.idDocumentType || 'National ID'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-500 block uppercase">Ownership Role</span>
-                        <span className="text-slate-300 font-semibold">{listing.privateVerification?.isOwner ? 'Property Owner' : 'Authorized Manager'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-500 block uppercase">Exact Address</span>
-                        <span className="text-slate-300 font-semibold truncate block">{listing.privateVerification?.exactAddress || 'Not provided'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-500 block uppercase">Bed Capacity</span>
-                        <span className="text-slate-300 font-semibold">{listing.totalAvailableBeds} available beds</span>
+                        <div>
+                          <span className="text-[10px] text-slate-500 block uppercase">Submitted By User</span>
+                          <span className="text-slate-300 font-medium truncate block">
+                            {doc.userId || matchedListing?.hostId || 'Unknown'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-slate-500 block uppercase">Admin Notes</span>
+                          <span className="text-slate-300 font-medium truncate block">
+                            {doc.adminNotes || '—'}
+                          </span>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
         )}
 
-        {/* Tab 2: Fraud & Scam Reports */}
+        {/* Tab 2: Fraud & Scam Reports (from public.reports) */}
         {activeTab === 'reports' && (
           <div className="space-y-4">
-            <div className="bg-slate-900 p-4 rounded-2xl border border-slate-800">
-              <h3 className="font-bold text-sm text-white">Renter Scam Reports &amp; Fraud Desk</h3>
-              <p className="text-xs text-slate-400">
-                Review complaints submitted by tenants regarding deposit fraud, ghost listings, or unauthorized landlords.
-              </p>
+            <div className="bg-slate-900 p-4 rounded-2xl border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-sm text-white">Renter Scam Reports &amp; Fraud Desk</h3>
+                <p className="text-xs text-slate-400">
+                  Pulled live from <span className="text-slate-300 font-semibold">reports</span>. Review complaints submitted by tenants regarding deposit fraud, ghost listings, or unauthorized landlords.
+                </p>
+              </div>
+              <span className="text-xs font-bold text-red-300 shrink-0">
+                {pendingReports.length} open · {reports.length} total
+              </span>
             </div>
 
-            {reports.length === 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(['all', 'pending', 'resolved'] as const).map((statusKey) => (
+                <button
+                  key={statusKey}
+                  type="button"
+                  onClick={() => setReportStatusFilter(statusKey)}
+                  className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                    reportStatusFilter === statusKey
+                      ? 'bg-purple-600 text-white'
+                      : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'
+                  }`}
+                >
+                  {statusKey === 'all'
+                    ? `All (${reports.length})`
+                    : statusKey === 'pending'
+                    ? `Pending (${pendingReports.length})`
+                    : `Resolved (${reports.length - pendingReports.length})`}
+                </button>
+              ))}
+            </div>
+
+            {reportsError && (
+              <div className="p-3 bg-red-950/70 border border-red-500/40 rounded-2xl text-xs text-red-200 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                <span>{reportsError}</span>
+              </div>
+            )}
+
+            {filteredReports.length === 0 ? (
               <div className="bg-slate-900/60 p-8 rounded-3xl border border-slate-800 text-center text-xs text-slate-400">
-                No scam reports logged in the system.
+                {reports.length === 0
+                  ? 'No scam reports found in the reports table.'
+                  : 'No reports match the selected filter.'}
               </div>
             ) : (
               <div className="space-y-3">
-                {reports.map((report) => (
-                  <div
-                    key={report.id}
-                    className="bg-slate-900 rounded-2xl border border-slate-800 p-4 space-y-3"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
-                            report.reason === 'payment_pressure' ? 'bg-red-950 text-red-300 border border-red-800' : 'bg-amber-950 text-amber-300'
-                          }`}>
-                            {report.reason.replace(/_/g, ' ')}
-                          </span>
-                          <span className="text-xs text-slate-400 font-medium">
-                            Reported on {new Date(report.createdAt).toLocaleDateString()}
-                          </span>
+                {filteredReports.map((report) => {
+                  const matchedListing = allListings.find((l) => l.id === report.listingId);
+                  const displayTitle = matchedListing?.title || report.listingTitle || `Target ${report.listingId.slice(0, 8)}`;
+                  const evidence = (report.evidenceUrls || []).filter((u) => isSafeHttpUrl(u));
+                  return (
+                    <div
+                      key={report.id}
+                      className="bg-slate-900 rounded-2xl border border-slate-800 p-4 space-y-3"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
+                              report.reason === 'payment_pressure' ? 'bg-red-950 text-red-300 border border-red-800' : 'bg-amber-950 text-amber-300'
+                            }`}>
+                              {report.reason.replace(/_/g, ' ')}
+                            </span>
+                            {report.targetType && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full uppercase bg-slate-800 text-slate-300">
+                                {report.targetType}
+                              </span>
+                            )}
+                            <span className="text-xs text-slate-400 font-medium">
+                              Reported on {new Date(report.createdAt).toLocaleDateString()}
+                            </span>
+                          </div>
+                          <h4 className="font-bold text-sm text-white mt-1">{displayTitle}</h4>
+                          <p className="text-[11px] text-slate-500">
+                            {report.listingId ? `Target ID: ${report.listingId}` : 'No target ID'}
+                            {report.reporterName || report.reporterId
+                              ? ` · Reporter: ${report.reporterName || report.reporterId}`
+                              : ''}
+                          </p>
+                          {report.details && (
+                            <p className="text-xs text-slate-300 italic mt-1.5 bg-slate-950 p-2.5 rounded-xl border border-slate-800">
+                              &ldquo;{report.details}&rdquo;
+                            </p>
+                          )}
+                          {evidence.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-2 mt-2">
+                              {evidence.map((url, idx) => (
+                                <a
+                                  key={`${report.id}-ev-${idx}`}
+                                  href={url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-sky-300 font-semibold transition-colors"
+                                >
+                                  <span>Evidence {idx + 1}</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                          {report.status !== 'pending_review' && report.adminDecisionNote && (
+                            <p className="text-[11px] text-purple-300 mt-2 bg-purple-950/40 px-2.5 py-1.5 rounded-lg border border-purple-800/40">
+                              <span className="font-bold">Decision note:</span> {report.adminDecisionNote}
+                            </p>
+                          )}
                         </div>
-                        <h4 className="font-bold text-sm text-white mt-1">Listing ID: {report.listingId}</h4>
-                        <p className="text-xs text-slate-300 italic mt-1 bg-slate-950 p-2.5 rounded-xl border border-slate-800">
-                          &ldquo;{report.details}&rdquo;
-                        </p>
-                      </div>
 
-                      <div className="shrink-0 flex items-center gap-2">
-                        {report.status === 'pending_review' ? (
-                          <>
+                        <div className="shrink-0 flex flex-wrap items-center gap-2">
+                          {matchedListing && (
                             <button
-                              onClick={() => handleResolveReport(report.id, 'suspend_listing')}
-                              className="py-1 px-3 bg-red-900 hover:bg-red-800 text-red-200 rounded-xl text-xs font-bold transition-colors"
+                              onClick={() => handleOpenReview(matchedListing)}
+                              className="py-1 px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
                             >
-                              Suspend Listing
+                              Inspect Listing
                             </button>
-                            <button
-                              onClick={() => handleResolveReport(report.id, 'dismiss')}
-                              className="py-1 px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold transition-colors"
-                            >
-                              Dismiss
-                            </button>
-                          </>
-                        ) : (
-                          <span className="text-[10px] font-bold text-slate-400 uppercase bg-slate-800 px-2 py-1 rounded-lg">
-                            Resolved: {report.status.replace(/_/g, ' ')}
-                          </span>
-                        )}
+                          )}
+                          {report.status === 'pending_review' ? (
+                            <>
+                              <button
+                                onClick={() => handleResolveReport(report, 'suspend_listing')}
+                                disabled={isSavingAction}
+                                className="py-1 px-3 bg-red-900 hover:bg-red-800 disabled:opacity-50 text-red-200 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                              >
+                                Suspend Listing
+                              </button>
+                              <button
+                                onClick={() => handleResolveReport(report, 'dismiss')}
+                                disabled={isSavingAction}
+                                className="py-1 px-3 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-300 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+                              >
+                                Dismiss
+                              </button>
+                            </>
+                          ) : (
+                            <span className="text-[10px] font-bold text-slate-400 uppercase bg-slate-800 px-2 py-1 rounded-lg">
+                              Resolved: {report.status.replace(/_/g, ' ')}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -605,19 +1035,36 @@ export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } =
 
             <div className="space-y-2">
               {allListings
-                .filter(l => l.title.toLowerCase().includes(searchQuery.toLowerCase()) || l.barangay.toLowerCase().includes(searchQuery.toLowerCase()))
+                .filter((l) => {
+                  const q = searchQuery.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    l.title.toLowerCase().includes(q) ||
+                    l.barangay.toLowerCase().includes(q) ||
+                    l.city.toLowerCase().includes(q) ||
+                    (l.hostName || '').toLowerCase().includes(q)
+                  );
+                })
                 .map((listing) => (
                   <div
                     key={listing.id}
-                    className="p-3.5 bg-slate-900 rounded-2xl border border-slate-800 flex items-center justify-between gap-3 text-xs"
+                    className="p-3.5 bg-slate-900 rounded-2xl border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
                   >
-                    <div>
-                      <div className="flex items-center gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-bold text-white text-sm">{listing.title}</span>
                         <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                          listing.status === 'approved' ? 'bg-emerald-950 text-sky-300' : listing.status === 'suspended' ? 'bg-red-950 text-red-300' : 'bg-slate-800 text-slate-300'
+                          listing.status === 'approved'
+                            ? 'bg-emerald-950 text-sky-300'
+                            : listing.status === 'suspended'
+                            ? 'bg-red-950 text-red-300'
+                            : listing.status === 'needs_changes'
+                            ? 'bg-amber-950 text-amber-300'
+                            : listing.status === 'pending_verification' || listing.status === 'unverified'
+                            ? 'bg-purple-950 text-purple-300'
+                            : 'bg-slate-800 text-slate-300'
                         }`}>
-                          {listing.status}
+                          {listing.status.replace(/_/g, ' ')}
                         </span>
                       </div>
                       <p className="text-slate-400 mt-0.5">
@@ -625,11 +1072,18 @@ export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } =
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        onClick={() => handleOpenReview(listing)}
+                        className="py-1 px-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        Inspect
+                      </button>
                       {listing.status === 'approved' && (
                         <button
                           onClick={() => handleToggleListingStatus(listing.id, true)}
-                          className="py-1 px-2.5 bg-red-950 hover:bg-red-900 text-red-300 rounded-lg text-xs font-semibold transition-colors"
+                          disabled={isSavingAction}
+                          className="py-1 px-2.5 bg-red-950 hover:bg-red-900 disabled:opacity-50 text-red-300 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
                         >
                           Suspend
                         </button>
@@ -637,7 +1091,8 @@ export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } =
                       {listing.status === 'suspended' && (
                         <button
                           onClick={() => handleToggleListingStatus(listing.id, false)}
-                          className="py-1 px-2.5 bg-emerald-950 hover:bg-[#152B4A] text-sky-300 rounded-lg text-xs font-semibold transition-colors"
+                          disabled={isSavingAction}
+                          className="py-1 px-2.5 bg-emerald-950 hover:bg-[#152B4A] disabled:opacity-50 text-sky-300 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
                         >
                           Reactivate
                         </button>
@@ -687,8 +1142,8 @@ export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } =
 
         {/* Verification Inspection Modal */}
         {selectedReviewListing && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs">
-            <div className="bg-slate-900 rounded-3xl max-w-xl w-full max-h-[90vh] overflow-y-auto border border-slate-700 p-6 space-y-4 text-xs">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs overflow-y-auto">
+            <div className="bg-slate-900 rounded-3xl max-w-xl w-full max-h-[90dvh] overflow-y-auto my-auto border border-slate-700 p-6 space-y-4 text-xs">
               <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
                 <div>
                   <span className="text-[10px] text-purple-400 font-bold uppercase tracking-wider block">
@@ -749,6 +1204,54 @@ export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } =
                 </label>
               </div>
 
+              {/* Uploaded Verification Documents */}
+              <div className="space-y-2 bg-slate-950 p-4 rounded-2xl border border-slate-800">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-300">Submitted Proof Documents</span>
+                  <span className="text-[10px] text-slate-500">
+                    {isLoadingDocs ? 'Loading...' : `${reviewDocs.length} file${reviewDocs.length === 1 ? '' : 's'}`}
+                  </span>
+                </div>
+
+                {isLoadingDocs ? (
+                  <div className="flex items-center gap-2 text-slate-400 py-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-purple-400" />
+                    <span>Loading verification files...</span>
+                  </div>
+                ) : reviewDocs.length === 0 ? (
+                  <p className="text-slate-500 italic py-1">No uploaded documents attached yet.</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {reviewDocs.map((doc) => (
+                      <div
+                        key={doc.id}
+                        className="flex items-center justify-between gap-2 p-2 rounded-xl bg-slate-900 border border-slate-800"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-slate-200 block truncate">
+                            {doc.documentType}
+                          </span>
+                          <span className="text-[10px] uppercase font-bold text-purple-300">
+                            {doc.status}
+                          </span>
+                        </div>
+                        {doc.documentUrl && (
+                          <a
+                            href={doc.documentUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold shrink-0 transition-colors"
+                          >
+                            <span>View</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div>
                 <label className="text-xs font-semibold text-slate-300 block mb-1">
                   Audit Notes &amp; Findings (Logged into public audit trail):
@@ -765,19 +1268,22 @@ export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } =
               <div className="flex items-center gap-2 pt-2 border-t border-slate-800">
                 <button
                   onClick={() => handleDecideVerification('approve')}
-                  className="flex-1 py-2.5 px-3 bg-[#4682B4] hover:bg-sky-500 text-white font-bold rounded-xl text-xs transition-colors"
+                  disabled={isSavingAction}
+                  className="flex-1 py-2.5 px-3 bg-[#4682B4] hover:bg-sky-500 disabled:opacity-50 text-white font-bold rounded-xl text-xs transition-colors cursor-pointer"
                 >
-                  ✓ Approve &amp; Publish
+                  {isSavingAction ? 'Saving...' : '✓ Approve & Publish'}
                 </button>
                 <button
                   onClick={() => handleDecideVerification('needs_changes')}
-                  className="flex-1 py-2.5 px-3 bg-amber-600 hover:bg-amber-500 text-white font-bold rounded-xl text-xs transition-colors"
+                  disabled={isSavingAction}
+                  className="flex-1 py-2.5 px-3 bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-bold rounded-xl text-xs transition-colors cursor-pointer"
                 >
                   Request Changes
                 </button>
                 <button
                   onClick={() => handleDecideVerification('suspend')}
-                  className="py-2.5 px-3 bg-red-600 hover:bg-red-500 text-white font-bold rounded-xl text-xs transition-colors"
+                  disabled={isSavingAction}
+                  className="py-2.5 px-3 bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-bold rounded-xl text-xs transition-colors cursor-pointer"
                 >
                   Reject
                 </button>
@@ -785,6 +1291,191 @@ export default function AdminApp({ onBackToApp }: { onBackToApp?: () => void } =
             </div>
           </div>
         )}
+        {/* Inline Reason Modal (Replaces browser prompt) */}
+        {reasonModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs overflow-y-auto">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (isSavingAction) return;
+                const cb = reasonModal.onConfirm;
+                const val = reasonInput.trim();
+                setIsSavingAction(true);
+                try {
+                  await cb(val);
+                  setReasonModal(null);
+                } finally {
+                  setIsSavingAction(false);
+                }
+              }}
+              className="bg-slate-900 rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto my-auto border border-slate-700 p-6 space-y-4 text-xs"
+            >
+              <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
+                <h3 className="font-extrabold text-base text-white">{reasonModal.title}</h3>
+                <button
+                  type="button"
+                  onClick={() => setReasonModal(null)}
+                  disabled={isSavingAction}
+                  className="p-1 text-slate-400 hover:text-white cursor-pointer disabled:opacity-50"
+                >
+                  ✕
+                </button>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-300 block mb-1.5">
+                  {reasonModal.label}
+                </label>
+                <textarea
+                  rows={3}
+                  autoFocus
+                  value={reasonInput}
+                  onChange={(e) => setReasonInput(e.target.value)}
+                  placeholder="Enter note..."
+                  className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-purple-500"
+                />
+              </div>
+              <div className="flex items-center gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setReasonModal(null)}
+                  disabled={isSavingAction}
+                  className="flex-1 py-2.5 px-3 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 font-bold rounded-xl text-xs transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingAction}
+                  className="flex-1 py-2.5 px-3 bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white font-bold rounded-xl text-xs transition-colors cursor-pointer"
+                >
+                  {isSavingAction ? 'Saving...' : reasonModal.confirmText}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Verification Document Review Modal */}
+        {selectedDoc && (() => {
+          const linkedListing = selectedDoc.propertyId
+            ? allListings.find((l) => l.id === selectedDoc.propertyId)
+            : undefined;
+          const hasSafeUrl = isSafeHttpUrl(selectedDoc.documentUrl);
+          return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs overflow-y-auto">
+              <div className="bg-slate-900 rounded-3xl max-w-lg w-full max-h-[90dvh] overflow-y-auto my-auto border border-slate-700 p-6 space-y-4 text-xs">
+                <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
+                  <div>
+                    <span className="text-[10px] text-purple-400 font-bold uppercase tracking-wider block">
+                      Verification Document Review
+                    </span>
+                    <h3 className="font-extrabold text-base text-white">{selectedDoc.documentType}</h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Status: <span className="uppercase font-bold text-purple-300">{String(selectedDoc.status).replace(/_/g, ' ')}</span>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDoc(null)}
+                    disabled={isSavingAction}
+                    className="p-1 text-slate-400 hover:text-white cursor-pointer disabled:opacity-50"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800 space-y-2">
+                  <div>
+                    <span className="text-[10px] text-slate-500 uppercase block">Submitted File / Reference</span>
+                    {hasSafeUrl ? (
+                      <a
+                        href={selectedDoc.documentUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-sky-300 hover:text-sky-200 font-semibold mt-1 break-all"
+                      >
+                        <span>Open Submitted Document</span>
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      </a>
+                    ) : (
+                      <span className="text-slate-200 font-medium break-all">
+                        {selectedDoc.documentUrl || 'No file URL attached'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-800">
+                    <div>
+                      <span className="text-[10px] text-slate-500 uppercase block">User ID</span>
+                      <span className="text-slate-300 break-all">{selectedDoc.userId || '—'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-500 uppercase block">Property ID</span>
+                      <span className="text-slate-300 break-all">{selectedDoc.propertyId || 'Account-level'}</span>
+                    </div>
+                  </div>
+                  {linkedListing && (
+                    <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-[10px] text-slate-500 uppercase block">Linked Property</span>
+                        <span className="text-white font-semibold truncate block">{linkedListing.title}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedDoc(null);
+                          handleOpenReview(linkedListing);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold shrink-0 cursor-pointer"
+                      >
+                        Inspect Property
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-slate-300 block mb-1.5">
+                    Admin Notes (saved to verification_documents.admin_notes):
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={docAdminNote}
+                    onChange={(e) => setDocAdminNote(e.target.value)}
+                    placeholder="e.g., Clear government ID verified against host profile."
+                    className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-purple-500"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2 pt-2 border-t border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => handleReviewDoc('approved')}
+                    disabled={isSavingAction}
+                    className="flex-1 py-2.5 px-3 bg-[#4682B4] hover:bg-sky-500 disabled:opacity-50 text-white font-bold rounded-xl text-xs transition-colors cursor-pointer"
+                  >
+                    {isSavingAction ? 'Saving...' : '✓ Approve'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleReviewDoc('needs_changes')}
+                    disabled={isSavingAction}
+                    className="flex-1 py-2.5 px-3 bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-bold rounded-xl text-xs transition-colors cursor-pointer"
+                  >
+                    Needs Changes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleReviewDoc('rejected')}
+                    disabled={isSavingAction}
+                    className="py-2.5 px-3 bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-bold rounded-xl text-xs transition-colors cursor-pointer"
+                  >
+                    Reject
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </main>
     </div>
   );

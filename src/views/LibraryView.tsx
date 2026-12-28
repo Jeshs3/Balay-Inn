@@ -1,20 +1,42 @@
-import React, { useState, useMemo } from 'react';
-import { 
-  SlidersHorizontal, ArrowUpDown, MapPin, 
-  Check, Search, Wifi, Zap, Droplets, Navigation,
-  Sparkles, CheckCircle2, X
+import React, { useState, useMemo, useEffect } from 'react';
+import {
+  SlidersHorizontal,
+  ArrowUpDown,
+  MapPin,
+  Check,
+  Search,
+  Wifi,
+  Zap,
+  Droplets,
+  Navigation,
+  X,
+  Bookmark,
+  Bell,
+  Map as MapIcon,
 } from 'lucide-react';
 import { BoardingHouseListing, Coordinates } from '../types';
 import { ListingCard } from '../components/ListingCard';
+import { MapComponent } from '../components/MapComponent';
 import { calculateDistanceKm } from '../utils/distance';
 import { getPropertyFourEssentials } from '../utils/propertyDetails';
+import { PROPERTY_TYPES, matchesPropertyTypeFilter } from '../utils/propertyTypes';
+import {
+  SavedSearch,
+  loadSavedSearches,
+  saveSavedSearches,
+  matchesSavedSearch,
+  buildSavedSearchLabel,
+  LANDMARK_SHORTCUTS,
+} from '../utils/savedSearches';
 
 interface Props {
   listings: BoardingHouseListing[];
   savedIds: string[];
   currentLocationName: string;
   currentCoords: Coordinates;
+  currentUserId?: string;
   onOpenLocationModal: () => void;
+  onMapClick?: (coords: Coordinates) => void;
   onToggleSave: (id: string) => void;
   onSelectListing: (listing: BoardingHouseListing) => void;
   onReportListing?: (listing: BoardingHouseListing) => void;
@@ -25,25 +47,40 @@ export const LibraryView: React.FC<Props> = ({
   savedIds,
   currentLocationName,
   currentCoords,
+  currentUserId,
   onOpenLocationModal,
+  onMapClick,
   onToggleSave,
   onSelectListing,
-  onReportListing,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedPropertyType, setSelectedPropertyType] = useState<string>('all');
   const [maxPrice, setMaxPrice] = useState<number>(6000);
   const [minAvailableBeds, setMinAvailableBeds] = useState<number>(0);
-  const [selectedRadiusKm, setSelectedRadiusKm] = useState<number>(50); // Default 50 km per prompt
+  const [selectedRadiusKm, setSelectedRadiusKm] = useState<number>(50);
+  const [hasCustomRadius, setHasCustomRadius] = useState(false);
+  const [showMap, setShowMap] = useState(true);
   const [selectedGender, setSelectedGender] = useState<'all' | 'female_only' | 'male_only'>('all');
   const [selectedAmenities, setSelectedAmenities] = useState<string[]>([]);
   const [sortBy, setSortBy] = useState<'nearest' | 'lowest_price' | 'recently_updated'>('nearest');
   const [showFilterDrawer, setShowFilterDrawer] = useState(false);
+  const [showFullProperties, setShowFullProperties] = useState(false);
 
-  // 4 Essential Property Filters Requested by Customer
+  // 4 Essential utility & access filters
   const [wifiFilter, setWifiFilter] = useState<'all' | 'free_included'>('all');
   const [electricityFilter, setElectricityFilter] = useState<'all' | 'included' | 'submetered'>('all');
   const [waterFilter, setWaterFilter] = useState<'all' | 'included' | 'metered'>('all');
   const [highwayFilter, setHighwayFilter] = useState<'all' | 'along_close' | 'walking'>('all');
+
+  // Saved searches state (persisted in localStorage per user)
+  const [savedSearches, setSavedSearches] = useState<SavedSearch[]>(() =>
+    loadSavedSearches(currentUserId)
+  );
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSavedSearches(loadSavedSearches(currentUserId));
+  }, [currentUserId]);
 
   const amenityOptions = [
     'Sub-metered Air Conditioning',
@@ -55,16 +92,18 @@ export const LibraryView: React.FC<Props> = ({
   ];
 
   const handleToggleAmenity = (name: string) => {
-    setSelectedAmenities(prev => 
-      prev.includes(name) ? prev.filter(a => a !== name) : [...prev, name]
+    setSelectedAmenities((prev) =>
+      prev.includes(name) ? prev.filter((a) => a !== name) : [...prev, name]
     );
   };
 
   const handleResetFilters = () => {
     setSearchQuery('');
+    setSelectedPropertyType('all');
     setMaxPrice(6000);
     setMinAvailableBeds(0);
     setSelectedRadiusKm(50);
+    setHasCustomRadius(false);
     setSelectedGender('all');
     setSelectedAmenities([]);
     setSortBy('nearest');
@@ -72,86 +111,120 @@ export const LibraryView: React.FC<Props> = ({
     setElectricityFilter('all');
     setWaterFilter('all');
     setHighwayFilter('all');
+    setShowFullProperties(false);
   };
 
-  // Filter & calculate distance
-  const filteredAndSortedListings = useMemo(() => {
-    const list = listings
-      .filter(item => !item.isIllustrativeDemo || item.status === 'approved')
-      .map(item => {
-        const distanceKm = calculateDistanceKm(currentCoords, {
+  const handleSaveCurrentSearch = () => {
+    const label = buildSavedSearchLabel({
+      query: searchQuery,
+      propertyType: selectedPropertyType,
+      maxPrice,
+      selectedGender,
+      wifiFilter,
+      locationName: currentLocationName,
+    });
+
+    const newEntry: SavedSearch = {
+      id: `ss_${Date.now()}`,
+      label,
+      query: searchQuery.trim(),
+      propertyType: selectedPropertyType,
+      maxPrice,
+      selectedGender,
+      minAvailableBeds,
+      wifiFilter,
+      electricityFilter,
+      waterFilter,
+      highwayFilter,
+      hideFull: !showFullProperties,
+      locationName: currentLocationName,
+      createdAt: new Date().toISOString(),
+    };
+
+    const next = [newEntry, ...savedSearches.filter((s) => s.label !== label)].slice(0, 6);
+    setSavedSearches(next);
+    saveSavedSearches(currentUserId, next);
+    setSaveNotice('Saved search alert added');
+    setTimeout(() => setSaveNotice(null), 2500);
+  };
+
+  const handleApplySavedSearch = (s: SavedSearch) => {
+    setSearchQuery(s.query);
+    setSelectedPropertyType(s.propertyType);
+    setMaxPrice(s.maxPrice);
+    setSelectedGender(s.selectedGender);
+    setMinAvailableBeds(s.minAvailableBeds);
+    setWifiFilter(s.wifiFilter);
+    setElectricityFilter(s.electricityFilter);
+    setWaterFilter(s.waterFilter);
+    setHighwayFilter(s.highwayFilter);
+    setShowFullProperties(!s.hideFull);
+  };
+
+  const handleRemoveSavedSearch = (id: string) => {
+    const next = savedSearches.filter((s) => s.id !== id);
+    setSavedSearches(next);
+    saveSavedSearches(currentUserId, next);
+  };
+
+  // In All types or text search, include properties from all areas unless user narrows radius
+  const includeAllAreas =
+    !hasCustomRadius && (selectedPropertyType === 'all' || searchQuery.trim().length > 0);
+
+  // Base filtered list (before hide-full split so we know exact hidden full count)
+  const { visibleListings, hiddenFullCount } = useMemo(() => {
+    const matched = listings
+      .filter((item) => !item.isIllustrativeDemo || item.status === 'approved')
+      .map((item) => ({
+        item,
+        distanceKm: calculateDistanceKm(currentCoords, {
           lat: item.latitude,
           lng: item.longitude,
-        });
-        const essentials = getPropertyFourEssentials(item);
-        return { item, distanceKm, essentials };
-      })
+        }),
+        essentials: getPropertyFourEssentials(item),
+      }))
       .filter(({ item, distanceKm, essentials }) => {
-        // Radius check (default 50km)
-        if (distanceKm > selectedRadiusKm) return false;
-
-        // Max price filter
+        if (!matchesPropertyTypeFilter(item.propertyType, selectedPropertyType)) return false;
+        if (!includeAllAreas && distanceKm > selectedRadiusKm) return false;
         if (item.minMonthlyRent > maxPrice) return false;
+        if (minAvailableBeds > 0 && item.totalAvailableBeds < minAvailableBeds) return false;
 
-        // Available beds filter
-        if (minAvailableBeds > 0 && item.totalAvailableBeds < minAvailableBeds) {
-          return false;
-        }
-
-        // Gender filter
         if (selectedGender !== 'all') {
-          const hasGenderMatch = item.rooms.some(r => r.genderRule === selectedGender || r.genderRule === 'all');
+          const hasGenderMatch =
+            item.genderPolicy === selectedGender ||
+            item.rooms.some((r) => r.genderRule === selectedGender || r.genderRule === 'all');
           if (!hasGenderMatch) return false;
         }
 
-        // Amenities filter
         if (selectedAmenities.length > 0) {
-          const hasAllSelected = selectedAmenities.every(reqAmenity =>
-            item.amenities.some(a => a.toLowerCase().includes(reqAmenity.toLowerCase()))
+          const hasAll = selectedAmenities.every((req) =>
+            item.amenities.some((a) => a.toLowerCase().includes(req.toLowerCase()))
           );
-          if (!hasAllSelected) return false;
+          if (!hasAll) return false;
         }
 
-        // 4 ESSENTIAL PROPERTY DETAIL FILTERS:
-        // 1. WiFi filter
-        if (wifiFilter === 'free_included' && !essentials.wifi.isPositive) {
+        if (wifiFilter === 'free_included' && !essentials.wifi.isPositive) return false;
+        if (electricityFilter === 'included' && !essentials.electricity.isIncluded) return false;
+        if (electricityFilter === 'submetered' && essentials.electricity.status !== 'submetered') return false;
+        if (waterFilter === 'included' && !essentials.water.isIncluded) return false;
+        if (waterFilter === 'metered' && essentials.water.status !== 'metered') return false;
+        if (
+          highwayFilter === 'along_close' &&
+          essentials.highwayDistance.distanceCategory !== 'along' &&
+          essentials.highwayDistance.distanceCategory !== 'close'
+        ) {
+          return false;
+        }
+        if (highwayFilter === 'walking' && essentials.highwayDistance.distanceCategory === 'interior') {
           return false;
         }
 
-        // 2. Electricity filter
-        if (electricityFilter === 'included' && !essentials.electricity.isIncluded) {
-          return false;
-        }
-        if (electricityFilter === 'submetered' && essentials.electricity.status !== 'submetered') {
-          return false;
-        }
-
-        // 3. Water filter
-        if (waterFilter === 'included' && !essentials.water.isIncluded) {
-          return false;
-        }
-        if (waterFilter === 'metered' && essentials.water.status !== 'metered') {
-          return false;
-        }
-
-        // 4. Distance from Highway filter
-        if (highwayFilter === 'along_close') {
-          if (essentials.highwayDistance.distanceCategory !== 'along' && essentials.highwayDistance.distanceCategory !== 'close') {
-            return false;
-          }
-        }
-        if (highwayFilter === 'walking') {
-          if (essentials.highwayDistance.distanceCategory === 'interior') {
-            return false;
-          }
-        }
-
-        // Search text
         if (searchQuery.trim()) {
           const q = searchQuery.toLowerCase();
-          const match = 
+          const match =
             item.title.toLowerCase().includes(q) ||
             item.barangay.toLowerCase().includes(q) ||
+            item.city.toLowerCase().includes(q) ||
             item.nearbyLandmark.toLowerCase().includes(q) ||
             item.shortDescription.toLowerCase().includes(q) ||
             essentials.wifi.label.toLowerCase().includes(q) ||
@@ -164,233 +237,412 @@ export const LibraryView: React.FC<Props> = ({
         return true;
       });
 
-    // Sorting
-    list.sort((a, b) => {
-      if (sortBy === 'nearest') {
-        return a.distanceKm - b.distanceKm;
-      }
-      if (sortBy === 'lowest_price') {
-        return a.item.minMonthlyRent - b.item.minMonthlyRent;
-      }
+    matched.sort((a, b) => {
+      if (sortBy === 'nearest') return a.distanceKm - b.distanceKm;
+      if (sortBy === 'lowest_price') return a.item.minMonthlyRent - b.item.minMonthlyRent;
       if (sortBy === 'recently_updated') {
-        return new Date(b.item.lastAvailabilityUpdate).getTime() - new Date(a.item.lastAvailabilityUpdate).getTime();
+        return (
+          new Date(b.item.lastAvailabilityUpdate).getTime() -
+          new Date(a.item.lastAvailabilityUpdate).getTime()
+        );
       }
       return 0;
     });
 
-    return list;
+    if (showFullProperties) {
+      return { visibleListings: matched, hiddenFullCount: 0 };
+    }
+
+    const openOnly = matched.filter((m) => m.item.totalAvailableBeds > 0);
+    return {
+      visibleListings: openOnly,
+      hiddenFullCount: matched.length - openOnly.length,
+    };
   }, [
-    listings, currentCoords, selectedRadiusKm, maxPrice, minAvailableBeds, 
-    selectedGender, selectedAmenities, searchQuery, sortBy,
-    wifiFilter, electricityFilter, waterFilter, highwayFilter
+    listings,
+    currentCoords,
+    selectedPropertyType,
+    selectedRadiusKm,
+    maxPrice,
+    minAvailableBeds,
+    selectedGender,
+    selectedAmenities,
+    searchQuery,
+    sortBy,
+    wifiFilter,
+    electricityFilter,
+    waterFilter,
+    highwayFilter,
+    showFullProperties,
+    includeAllAreas,
   ]);
 
-  const activeFilterCount = 
-    (maxPrice < 6000 ? 1 : 0) + 
-    (minAvailableBeds > 0 ? 1 : 0) + 
-    (selectedRadiusKm !== 50 ? 1 : 0) + 
-    (selectedGender !== 'all' ? 1 : 0) + 
-    (wifiFilter !== 'all' ? 1 : 0) +
-    (electricityFilter !== 'all' ? 1 : 0) +
-    (waterFilter !== 'all' ? 1 : 0) +
-    (highwayFilter !== 'all' ? 1 : 0) +
-    selectedAmenities.length;
+  const activeChips: { key: string; label: string; onClear: () => void }[] = [];
+  if (searchQuery.trim()) {
+    activeChips.push({
+      key: 'q',
+      label: `"${searchQuery.trim()}"`,
+      onClear: () => setSearchQuery(''),
+    });
+  }
+  if (selectedPropertyType !== 'all') {
+    activeChips.push({
+      key: 'type',
+      label: selectedPropertyType,
+      onClear: () => setSelectedPropertyType('all'),
+    });
+  }
+  if (maxPrice < 6000) {
+    activeChips.push({
+      key: 'price',
+      label: `Max ₱${maxPrice.toLocaleString()}`,
+      onClear: () => setMaxPrice(6000),
+    });
+  }
+  if (hasCustomRadius) {
+    activeChips.push({
+      key: 'radius',
+      label: `Within ${selectedRadiusKm} km`,
+      onClear: () => {
+        setSelectedRadiusKm(50);
+        setHasCustomRadius(false);
+      },
+    });
+  }
+  if (selectedGender !== 'all') {
+    activeChips.push({
+      key: 'gender',
+      label: selectedGender === 'female_only' ? 'Female only' : 'Male only',
+      onClear: () => setSelectedGender('all'),
+    });
+  }
+  if (minAvailableBeds > 0) {
+    activeChips.push({
+      key: 'beds',
+      label: `${minAvailableBeds}+ beds open`,
+      onClear: () => setMinAvailableBeds(0),
+    });
+  }
+  if (wifiFilter === 'free_included') {
+    activeChips.push({
+      key: 'wifi',
+      label: 'Free WiFi',
+      onClear: () => setWifiFilter('all'),
+    });
+  }
+  if (electricityFilter !== 'all') {
+    activeChips.push({
+      key: 'elec',
+      label: electricityFilter === 'included' ? 'Power included' : 'Power sub-metered',
+      onClear: () => setElectricityFilter('all'),
+    });
+  }
+  if (waterFilter !== 'all') {
+    activeChips.push({
+      key: 'water',
+      label: waterFilter === 'included' ? 'Water included' : 'Water metered',
+      onClear: () => setWaterFilter('all'),
+    });
+  }
+  if (highwayFilter !== 'all') {
+    activeChips.push({
+      key: 'highway',
+      label: highwayFilter === 'along_close' ? 'Near highway (<100m)' : 'Walkable (<300m)',
+      onClear: () => setHighwayFilter('all'),
+    });
+  }
+  selectedAmenities.forEach((am) => {
+    activeChips.push({
+      key: `am_${am}`,
+      label: am,
+      onClear: () => handleToggleAmenity(am),
+    });
+  });
+
+  const activeFilterCount = activeChips.length;
 
   return (
-    <div className="space-y-5 pb-12">
+    <div className="space-y-4 pb-12">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight font-poppins">
-            Boarding House Library
+          <h1 className="text-xl sm:text-2xl font-extrabold text-[#1B365D] tracking-tight font-poppins">
+            Explore Properties
           </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Verified property catalog within <strong className="text-slate-700 font-semibold">{selectedRadiusKm} km</strong> of {currentLocationName.split(',')[0]}
+          <p className="text-xs text-[#4A6B82] mt-0.5 tabular-nums">
+            {includeAllAreas ? (
+              <>
+                Showing all locations · sorted nearest to{' '}
+                <strong className="text-[#1B365D] font-semibold">
+                  {currentLocationName.split(',')[0]}
+                </strong>
+              </>
+            ) : (
+              <>
+                Within <strong className="text-[#1B365D] font-semibold">{selectedRadiusKm} km</strong> of{' '}
+                {currentLocationName.split(',')[0]}
+              </>
+            )}
           </p>
         </div>
 
-        {/* Change location button */}
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => setShowMap((prev) => !prev)}
+            className={`py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 border cursor-pointer transition ${
+              showMap
+                ? 'bg-[#1B365D] text-white border-[#1B365D]'
+                : 'bg-white text-[#1B365D] border-[#CFDEEA] hover:bg-[#EAF2F8]'
+            }`}
+          >
+            <MapIcon className="w-3.5 h-3.5" />
+            <span>{showMap ? 'Hide map' : 'Show map'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenLocationModal}
+            className="py-2 px-3 bg-white border border-[#CFDEEA] rounded-xl text-xs font-semibold text-[#1B365D] flex items-center gap-1.5 hover:bg-[#EAF2F8] cursor-pointer transition"
+          >
+            <MapPin className="w-3.5 h-3.5 text-[#4682B4]" />
+            <span>{currentLocationName.split(',')[0]}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Property Type Filter Bar */}
+      <div className="flex items-center gap-1 p-1 bg-[#EAF2F8] rounded-xl overflow-x-auto no-scrollbar border border-[#CFDEEA]/60">
         <button
-          onClick={onOpenLocationModal}
-          className="self-start sm:self-auto py-2 px-3.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 flex items-center gap-2 shadow-2xs hover:bg-slate-50 cursor-pointer transition-all"
+          type="button"
+          onClick={() => setSelectedPropertyType('all')}
+          className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
+            selectedPropertyType === 'all'
+              ? 'bg-white text-[#1B365D] shadow-2xs'
+              : 'text-[#4A6B82] hover:text-[#1B365D]'
+          }`}
         >
-          <MapPin className="w-3.5 h-3.5 text-sky-600" />
-          <span>{currentLocationName.split(',')[0]}</span>
+          All types
         </button>
+        {PROPERTY_TYPES.map((type) => {
+          const isActive = selectedPropertyType === type;
+          return (
+            <button
+              key={type}
+              type="button"
+              onClick={() => setSelectedPropertyType(isActive ? 'all' : type)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                isActive
+                  ? 'bg-white text-[#1B365D] shadow-2xs'
+                  : 'text-[#4A6B82] hover:text-[#1B365D]'
+              }`}
+            >
+              {type}
+            </button>
+          );
+        })}
       </div>
 
-      {/* 4 Main Essentials Transparency Header Banner */}
-      <div className="bg-white p-4 sm:p-5 rounded-2xl sm:rounded-3xl border border-slate-200/90 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.04)] space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider font-poppins">
-              Essential Property Details
-            </h3>
+      {/* Search, Save Search, Filters, and Sort Toolbar */}
+      <div className="bg-white p-3 rounded-2xl border border-[#CFDEEA] space-y-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="w-3.5 h-3.5 text-[#6F8796] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Search street, barangay, landmark, or utility..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full pl-8 pr-8 py-2 text-xs bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl text-[#1B365D] placeholder-[#6F8796] focus:outline-hidden focus:border-[#4682B4]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#6F8796] hover:text-[#1B365D] cursor-pointer"
+                aria-label="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
-          <span className="text-[11px] font-medium text-slate-500">
-            Standardized transparency for every listing
-          </span>
-        </div>
 
-        {/* 4 Quick Filter Pills */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          {/* 1. WiFi Toggle */}
           <button
             type="button"
-            onClick={() => setWifiFilter(prev => prev === 'free_included' ? 'all' : 'free_included')}
-            className={`p-2 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between ${
-              wifiFilter === 'free_included'
-                ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                : 'bg-white hover:bg-blue-50 text-[#1B365D] border-[#CFDEEA]'
-            }`}
-          >
-            <div className="flex items-center gap-2 truncate">
-              <Wifi className={`w-4 h-4 shrink-0 ${wifiFilter === 'free_included' ? 'text-white' : 'text-blue-600'}`} />
-              <div className="truncate">
-                <span className="text-[10px] block font-bold leading-tight">WIFI</span>
-                <span className={`text-[11px] truncate block ${wifiFilter === 'free_included' ? 'text-blue-100 font-semibold' : 'text-[#4A6B82]'}`}>
-                  Free / Included
-                </span>
-              </div>
-            </div>
-            {wifiFilter === 'free_included' && <CheckCircle2 className="w-3.5 h-3.5 shrink-0 ml-1 text-white" />}
-          </button>
-
-          {/* 2. Electricity Toggle */}
-          <button
-            type="button"
-            onClick={() => setElectricityFilter(prev => prev === 'included' ? 'all' : 'included')}
-            className={`p-2 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between ${
-              electricityFilter === 'included'
-                ? 'bg-[#36648B] text-white border-[#36648B] shadow-xs'
-                : 'bg-white hover:bg-sky-50 text-[#1B365D] border-[#CFDEEA]'
-            }`}
-          >
-            <div className="flex items-center gap-2 truncate">
-              <Zap className={`w-4 h-4 shrink-0 ${electricityFilter === 'included' ? 'text-white' : 'text-amber-600'}`} />
-              <div className="truncate">
-                <span className="text-[10px] block font-bold leading-tight">ELECTRICITY</span>
-                <span className={`text-[11px] truncate block ${electricityFilter === 'included' ? 'text-sky-100 font-semibold' : 'text-[#4A6B82]'}`}>
-                  Part of Rent
-                </span>
-              </div>
-            </div>
-            {electricityFilter === 'included' && <CheckCircle2 className="w-3.5 h-3.5 shrink-0 ml-1 text-white" />}
-          </button>
-
-          {/* 3. Water Toggle */}
-          <button
-            type="button"
-            onClick={() => setWaterFilter(prev => prev === 'included' ? 'all' : 'included')}
-            className={`p-2 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between ${
-              waterFilter === 'included'
-                ? 'bg-cyan-700 text-white border-cyan-700 shadow-xs'
-                : 'bg-white hover:bg-cyan-50 text-[#1B365D] border-[#CFDEEA]'
-            }`}
-          >
-            <div className="flex items-center gap-2 truncate">
-              <Droplets className={`w-4 h-4 shrink-0 ${waterFilter === 'included' ? 'text-white' : 'text-cyan-600'}`} />
-              <div className="truncate">
-                <span className="text-[10px] block font-bold leading-tight">WATER</span>
-                <span className={`text-[11px] truncate block ${waterFilter === 'included' ? 'text-cyan-100 font-semibold' : 'text-[#4A6B82]'}`}>
-                  Part of Rental Fee
-                </span>
-              </div>
-            </div>
-            {waterFilter === 'included' && <CheckCircle2 className="w-3.5 h-3.5 shrink-0 ml-1 text-white" />}
-          </button>
-
-          {/* 4. Highway Distance Toggle */}
-          <button
-            type="button"
-            onClick={() => setHighwayFilter(prev => prev === 'along_close' ? 'all' : 'along_close')}
-            className={`p-2 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between ${
-              highwayFilter === 'along_close'
-                ? 'bg-purple-700 text-white border-purple-700 shadow-xs'
-                : 'bg-white hover:bg-purple-50 text-[#1B365D] border-[#CFDEEA]'
-            }`}
-          >
-            <div className="flex items-center gap-2 truncate">
-              <Navigation className={`w-4 h-4 shrink-0 ${highwayFilter === 'along_close' ? 'text-white' : 'text-purple-600'}`} />
-              <div className="truncate">
-                <span className="text-[10px] block font-bold leading-tight">HIGHWAY</span>
-                <span className={`text-[11px] truncate block ${highwayFilter === 'along_close' ? 'text-purple-100 font-semibold' : 'text-[#4A6B82]'}`}>
-                  Along / Near (&lt;100m)
-                </span>
-              </div>
-            </div>
-            {highwayFilter === 'along_close' && <CheckCircle2 className="w-3.5 h-3.5 shrink-0 ml-1 text-white" />}
-          </button>
-        </div>
-      </div>
-
-      {/* Filter and Sort Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-3 rounded-2xl border border-[#CFDEEA] shadow-xs">
-        {/* Search inside library */}
-        <div className="relative flex-1 min-w-[180px]">
-          <Search className="w-3.5 h-3.5 text-[#8C9E92] absolute left-3 top-2.5" />
-          <input
-            type="text"
-            placeholder="Search by street, WiFi, sub-meter, or landmark..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl focus:outline-hidden"
-          />
-        </div>
-
-        {/* Filter Drawer Toggle */}
-        <div className="flex items-center gap-2">
-          <button
             onClick={() => setShowFilterDrawer(!showFilterDrawer)}
-            className={`py-1.5 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors border cursor-pointer ${
-              activeFilterCount > 0
+            className={`py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition border cursor-pointer ${
+              showFilterDrawer || activeFilterCount > 0
                 ? 'bg-[#1B365D] text-white border-[#1B365D]'
                 : 'bg-[#F6F9FB] text-[#1B365D] border-[#CFDEEA] hover:bg-[#EAF2F8]'
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>Filters {activeFilterCount > 0 && `(${activeFilterCount})`}</span>
+            <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}</span>
           </button>
 
-          {/* Sort By Dropdown */}
-          <div className="flex items-center gap-1.5 bg-[#F6F9FB] px-2.5 py-1.5 rounded-xl border border-[#CFDEEA] text-xs">
+          <button
+            type="button"
+            onClick={handleSaveCurrentSearch}
+            className="py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 bg-[#EAF2F8] hover:bg-[#DFECF6] text-[#1B365D] border border-[#CFDEEA] transition cursor-pointer"
+            title="Save these filters as an alert"
+          >
+            <Bookmark className="w-3.5 h-3.5 text-[#4682B4]" />
+            <span>Save search</span>
+          </button>
+
+          <div className="flex items-center gap-1.5 bg-[#F6F9FB] px-2.5 py-2 rounded-xl border border-[#CFDEEA] text-xs">
             <ArrowUpDown className="w-3.5 h-3.5 text-[#4A6B82]" />
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as any)}
               className="bg-transparent font-semibold text-[#1B365D] focus:outline-hidden cursor-pointer"
             >
-              <option value="nearest">Nearest First</option>
-              <option value="lowest_price">Lowest Price</option>
-              <option value="recently_updated">Recently Updated</option>
+              <option value="nearest">Nearest first</option>
+              <option value="lowest_price">Lowest price</option>
+              <option value="recently_updated">Recently updated</option>
             </select>
           </div>
         </div>
+
+        {/* Landmark & Commute Shortcuts */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
+          <span className="text-[11px] font-medium text-[#6F8796] shrink-0">Near landmark:</span>
+          {LANDMARK_SHORTCUTS.map((landmark) => {
+            const active = searchQuery.toLowerCase() === landmark.toLowerCase();
+            return (
+              <button
+                key={landmark}
+                type="button"
+                onClick={() => setSearchQuery(active ? '' : landmark)}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition cursor-pointer ${
+                  active
+                    ? 'bg-[#4682B4] text-white'
+                    : 'bg-[#F6F9FB] text-[#4A6B82] hover:bg-[#EAF2F8] hover:text-[#1B365D] border border-[#EAF2F8]'
+                }`}
+              >
+                {landmark}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Compact Essential Toggles */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-[#EAF2F8]">
+          <button
+            type="button"
+            onClick={() => setWifiFilter((prev) => (prev === 'free_included' ? 'all' : 'free_included'))}
+            className={`px-2.5 py-2 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 ${
+              wifiFilter === 'free_included'
+                ? 'bg-[#4682B4] text-white border-[#4682B4]'
+                : 'bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#1B365D] border-[#CFDEEA]'
+            }`}
+          >
+            <Wifi className={`w-3.5 h-3.5 shrink-0 ${wifiFilter === 'free_included' ? 'text-white' : 'text-[#4682B4]'}`} />
+            <span className="text-xs font-semibold truncate">Free WiFi</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setElectricityFilter((prev) => (prev === 'included' ? 'all' : 'included'))}
+            className={`px-2.5 py-2 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 ${
+              electricityFilter === 'included'
+                ? 'bg-[#4682B4] text-white border-[#4682B4]'
+                : 'bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#1B365D] border-[#CFDEEA]'
+            }`}
+          >
+            <Zap className={`w-3.5 h-3.5 shrink-0 ${electricityFilter === 'included' ? 'text-white' : 'text-[#4682B4]'}`} />
+            <span className="text-xs font-semibold truncate">Power included</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setWaterFilter((prev) => (prev === 'included' ? 'all' : 'included'))}
+            className={`px-2.5 py-2 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 ${
+              waterFilter === 'included'
+                ? 'bg-[#4682B4] text-white border-[#4682B4]'
+                : 'bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#1B365D] border-[#CFDEEA]'
+            }`}
+          >
+            <Droplets className={`w-3.5 h-3.5 shrink-0 ${waterFilter === 'included' ? 'text-white' : 'text-[#4682B4]'}`} />
+            <span className="text-xs font-semibold truncate">Water included</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setHighwayFilter((prev) => (prev === 'along_close' ? 'all' : 'along_close'))}
+            className={`px-2.5 py-2 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 ${
+              highwayFilter === 'along_close'
+                ? 'bg-[#4682B4] text-white border-[#4682B4]'
+                : 'bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#1B365D] border-[#CFDEEA]'
+            }`}
+          >
+            <Navigation className={`w-3.5 h-3.5 shrink-0 ${highwayFilter === 'along_close' ? 'text-white' : 'text-[#4682B4]'}`} />
+            <span className="text-xs font-semibold truncate">Near highway</span>
+          </button>
+        </div>
       </div>
+
+      {/* Saved Searches & Alerts Strip */}
+      {(savedSearches.length > 0 || saveNotice) && (
+        <div className="bg-[#EAF2F8]/70 border border-[#CFDEEA] rounded-2xl px-3.5 py-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-[#1B365D] flex items-center gap-1.5">
+              <Bell className="w-3.5 h-3.5 text-[#4682B4]" />
+              <span>Saved searches &amp; alerts</span>
+            </span>
+            {saveNotice && (
+              <span className="text-[11px] font-semibold text-emerald-700">{saveNotice}</span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {savedSearches.map((s) => {
+              const matchCount = listings.filter((l) => matchesSavedSearch(l, s)).length;
+              return (
+                <div
+                  key={s.id}
+                  className="inline-flex items-center gap-1 bg-white border border-[#CFDEEA] rounded-lg px-2.5 py-1 text-[11px] shrink-0"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleApplySavedSearch(s)}
+                    className="font-semibold text-[#1B365D] hover:text-[#4682B4] transition cursor-pointer flex items-center gap-1.5"
+                  >
+                    <span>{s.label}</span>
+                    <span className="text-[#4682B4] tabular-nums">({matchCount})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveSavedSearch(s.id)}
+                    className="text-[#6F8796] hover:text-rose-600 ml-0.5 cursor-pointer"
+                    aria-label={`Remove saved search ${s.label}`}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Expanded Filter Panel */}
       {showFilterDrawer && (
-        <div className="bg-white p-4 sm:p-5 rounded-3xl border border-[#CFDEEA] shadow-xs space-y-4 animate-in fade-in duration-200">
+        <div className="bg-white p-4 rounded-2xl border border-[#CFDEEA] space-y-4">
           <div className="flex items-center justify-between border-b border-[#EAF2F8] pb-2">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-[#4682B4]" />
-              <h3 className="font-extrabold text-xs text-[#1B365D] uppercase tracking-wider">
-                Full Property Details &amp; Pricing Filters
-              </h3>
-            </div>
+            <h3 className="font-bold text-xs text-[#1B365D]">Pricing, utilities &amp; rules</h3>
             <button
+              type="button"
               onClick={handleResetFilters}
-              className="text-xs text-[#4682B4] hover:underline font-bold cursor-pointer"
+              className="text-xs text-[#4682B4] hover:underline font-semibold cursor-pointer"
             >
-              Reset All
+              Reset all
             </button>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 text-xs">
-            {/* Radius slider */}
             <div>
-              <label className="font-bold text-[#1B365D] block mb-1">
-                Distance Radius: {selectedRadiusKm} km
+              <label className="font-semibold text-[#1B365D] block mb-1 tabular-nums">
+                Distance radius: {hasCustomRadius ? `${selectedRadiusKm} km` : 'All areas'}
               </label>
               <input
                 type="range"
@@ -398,20 +650,35 @@ export const LibraryView: React.FC<Props> = ({
                 max={50}
                 step={2}
                 value={selectedRadiusKm}
-                onChange={(e) => setSelectedRadiusKm(parseInt(e.target.value, 10))}
+                onChange={(e) => {
+                  setSelectedRadiusKm(parseInt(e.target.value, 10));
+                  setHasCustomRadius(true);
+                }}
                 className="w-full accent-[#4682B4]"
               />
-              <div className="flex justify-between text-[10px] text-[#8C9E92] mt-0.5">
+              <div className="flex justify-between items-center text-[10px] text-[#6F8796] mt-0.5 tabular-nums">
                 <span>2 km</span>
                 <span>25 km</span>
-                <span>50 km (Default)</span>
+                {hasCustomRadius ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedRadiusKm(50);
+                      setHasCustomRadius(false);
+                    }}
+                    className="text-[#4682B4] font-semibold hover:underline cursor-pointer"
+                  >
+                    All areas
+                  </button>
+                ) : (
+                  <span>50 km</span>
+                )}
               </div>
             </div>
 
-            {/* Max Price Slider */}
             <div>
-              <label className="font-bold text-[#1B365D] block mb-1">
-                Max Monthly Rent: ₱{maxPrice.toLocaleString()}
+              <label className="font-semibold text-[#1B365D] block mb-1 tabular-nums">
+                Max monthly rent: ₱{maxPrice.toLocaleString()}
               </label>
               <input
                 type="range"
@@ -422,111 +689,96 @@ export const LibraryView: React.FC<Props> = ({
                 onChange={(e) => setMaxPrice(parseInt(e.target.value, 10))}
                 className="w-full accent-[#4682B4]"
               />
-              <div className="flex justify-between text-[10px] text-[#8C9E92] mt-0.5">
+              <div className="flex justify-between text-[10px] text-[#6F8796] mt-0.5 tabular-nums">
                 <span>₱1,500</span>
                 <span>₱5,000</span>
                 <span>₱8,000</span>
               </div>
             </div>
 
-            {/* Electricity Policy Option */}
             <div>
-              <label className="font-bold text-[#1B365D] block mb-1">
-                Electricity Preference
-              </label>
+              <label className="font-semibold text-[#1B365D] block mb-1">Electricity</label>
               <select
                 value={electricityFilter}
                 onChange={(e) => setElectricityFilter(e.target.value as any)}
-                className="w-full p-2 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl font-medium"
+                className="w-full p-2 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl text-[#1B365D] font-medium"
               >
-                <option value="all">Any (Sub-metered or Part of Rent)</option>
-                <option value="included">Already Part of Rent (Flat/Included)</option>
-                <option value="submetered">Sub-metered (Pay actual usage)</option>
+                <option value="all">Any billing</option>
+                <option value="included">Included in rent</option>
+                <option value="submetered">Sub-metered</option>
               </select>
             </div>
 
-            {/* Water Policy Option */}
             <div>
-              <label className="font-bold text-[#1B365D] block mb-1">
-                Water Preference
-              </label>
+              <label className="font-semibold text-[#1B365D] block mb-1">Water</label>
               <select
                 value={waterFilter}
                 onChange={(e) => setWaterFilter(e.target.value as any)}
-                className="w-full p-2 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl font-medium"
+                className="w-full p-2 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl text-[#1B365D] font-medium"
               >
-                <option value="all">Any (Metered or Part of Rent)</option>
-                <option value="included">Already Part of Rental Fee</option>
-                <option value="metered">Metered / Sub-metered</option>
+                <option value="all">Any billing</option>
+                <option value="included">Included in rent</option>
+                <option value="metered">Metered / sub-metered</option>
               </select>
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#EAF2F8] text-xs">
-            {/* Highway Distance Selection */}
             <div>
-              <label className="font-bold text-[#1B365D] block mb-1">
-                Distance From National Highway
-              </label>
+              <label className="font-semibold text-[#1B365D] block mb-1">Highway access</label>
               <select
                 value={highwayFilter}
                 onChange={(e) => setHighwayFilter(e.target.value as any)}
-                className="w-full p-2 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl font-medium"
+                className="w-full p-2 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl text-[#1B365D] font-medium"
               >
-                <option value="all">Any Distance to Highway</option>
-                <option value="along_close">Along Highway / &lt;100m Walking</option>
-                <option value="walking">Walking Distance (&lt;300m to Highway)</option>
+                <option value="all">Any distance</option>
+                <option value="along_close">Along highway (&lt;100m)</option>
+                <option value="walking">Walking distance (&lt;300m)</option>
               </select>
             </div>
 
-            {/* Available beds */}
             <div>
-              <label className="font-bold text-[#1B365D] block mb-1">
-                Available Beds
-              </label>
+              <label className="font-semibold text-[#1B365D] block mb-1">Open beds</label>
               <select
                 value={minAvailableBeds}
                 onChange={(e) => setMinAvailableBeds(parseInt(e.target.value, 10))}
-                className="w-full p-2 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl font-medium"
+                className="w-full p-2 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl text-[#1B365D] font-medium"
               >
-                <option value={0}>Any (including full)</option>
-                <option value={1}>At least 1 bed available</option>
-                <option value={2}>At least 2 beds available</option>
-                <option value={4}>At least 4 beds available</option>
+                <option value={0}>Any open count</option>
+                <option value={1}>At least 1 bed open</option>
+                <option value={2}>At least 2 beds open</option>
+                <option value={4}>At least 4 beds open</option>
               </select>
             </div>
 
-            {/* Gender Policy */}
             <div>
-              <label className="font-bold text-[#1B365D] block mb-1">
-                Gender Preference
-              </label>
+              <label className="font-semibold text-[#1B365D] block mb-1">Room policy</label>
               <select
                 value={selectedGender}
                 onChange={(e) => setSelectedGender(e.target.value as any)}
-                className="w-full p-2 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl font-medium"
+                className="w-full p-2 bg-[#F6F9FB] border border-[#CFDEEA] rounded-xl text-[#1B365D] font-medium"
               >
-                <option value="all">All / Any Gender</option>
-                <option value="female_only">Female Only Residences</option>
-                <option value="male_only">Male Only Residences</option>
+                <option value="all">All genders</option>
+                <option value="female_only">Female only</option>
+                <option value="male_only">Male only</option>
               </select>
             </div>
           </div>
 
-          {/* Amenities checklist */}
           <div className="pt-2 border-t border-[#EAF2F8]">
-            <label className="font-bold text-xs text-[#1B365D] block mb-2">Additional Amenities</label>
-            <div className="flex flex-wrap gap-2">
-              {amenityOptions.map(amenity => {
+            <label className="font-semibold text-xs text-[#1B365D] block mb-2">Amenities</label>
+            <div className="flex flex-wrap gap-1.5">
+              {amenityOptions.map((amenity) => {
                 const checked = selectedAmenities.includes(amenity);
                 return (
                   <button
                     key={amenity}
+                    type="button"
                     onClick={() => handleToggleAmenity(amenity)}
-                    className={`py-1 px-3 rounded-full text-xs font-medium border transition-colors flex items-center gap-1 cursor-pointer ${
+                    className={`py-1 px-2.5 rounded-lg text-xs font-medium border transition flex items-center gap-1 cursor-pointer ${
                       checked
-                        ? 'bg-[#4682B4] text-white border-[#4682B4]'
-                        : 'bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#2A4736] border-[#CFDEEA]'
+                        ? 'bg-[#1B365D] text-white border-[#1B365D]'
+                        : 'bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#1B365D] border-[#CFDEEA]'
                     }`}
                   >
                     {checked && <Check className="w-3 h-3" />}
@@ -539,73 +791,101 @@ export const LibraryView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Active Filter Chips summary bar if any active */}
-      {activeFilterCount > 0 && (
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 text-xs">
-          <span className="text-[11px] font-bold text-[#4A6B82] shrink-0">Active Filters:</span>
-          {wifiFilter === 'free_included' && (
-            <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[11px] font-semibold shrink-0">
-              WiFi: Free/Included
-              <X className="w-3 h-3 cursor-pointer" onClick={() => setWifiFilter('all')} />
-            </span>
-          )}
-          {electricityFilter !== 'all' && (
-            <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sky-100 text-[#1B365D] text-[11px] font-semibold shrink-0">
-              Electricity: {electricityFilter === 'included' ? 'Part of Rent' : 'Sub-metered'}
-              <X className="w-3 h-3 cursor-pointer" onClick={() => setElectricityFilter('all')} />
-            </span>
-          )}
-          {waterFilter !== 'all' && (
-            <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-cyan-100 text-cyan-800 text-[11px] font-semibold shrink-0">
-              Water: {waterFilter === 'included' ? 'Part of Rent' : 'Metered'}
-              <X className="w-3 h-3 cursor-pointer" onClick={() => setWaterFilter('all')} />
-            </span>
-          )}
-          {highwayFilter !== 'all' && (
-            <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-800 text-[11px] font-semibold shrink-0">
-              Highway: {highwayFilter === 'along_close' ? 'Along / <100m' : '<300m'}
-              <X className="w-3 h-3 cursor-pointer" onClick={() => setHighwayFilter('all')} />
-            </span>
-          )}
+      {/* Single Active Filters Row */}
+      {activeChips.length > 0 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar text-xs">
+          <span className="text-[11px] font-semibold text-[#6F8796] shrink-0">Active:</span>
+          {activeChips.map((chip) => (
+            <button
+              key={chip.key}
+              type="button"
+              onClick={chip.onClear}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EAF2F8] hover:bg-[#CFDEEA]/70 text-[#1B365D] text-[11px] font-semibold shrink-0 cursor-pointer transition"
+            >
+              <span>{chip.label}</span>
+              <X className="w-3 h-3 text-[#4A6B82]" />
+            </button>
+          ))}
           <button
+            type="button"
             onClick={handleResetFilters}
-            className="text-[11px] text-[#4682B4] hover:underline font-bold shrink-0 ml-1 cursor-pointer"
+            className="text-[11px] text-[#4682B4] hover:underline font-semibold shrink-0 ml-1 cursor-pointer"
           >
             Clear all
           </button>
         </div>
       )}
 
-      {/* Results Count & Listings Grid */}
-      <div className="flex items-center justify-between text-xs text-[#4A6B82] px-1">
-        <span>
-          Showing <strong>{filteredAndSortedListings.length}</strong> verified boarding houses
+      {/* Interactive Property Map with Type-Labeled Pins */}
+      {showMap && (
+        <section className="space-y-1.5">
+          <MapComponent
+            listings={visibleListings.map((entry) => entry.item)}
+            center={currentCoords}
+            zoom={13}
+            locationName={currentLocationName}
+            onSelectListing={onSelectListing}
+            onMapClick={onMapClick}
+            heightClass="h-64 sm:h-80"
+            showTypeLegend={true}
+            fitAllPins={includeAllAreas}
+          />
+        </section>
+      )}
+
+      {/* Results Count + Show Full Toggle */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#4A6B82] px-0.5">
+        <span className="tabular-nums">
+          Showing <strong className="text-[#1B365D] font-semibold">{visibleListings.length}</strong>{' '}
+          {selectedPropertyType === 'all' ? 'properties' : `${selectedPropertyType.toLowerCase()} listings`}
+          {!showFullProperties && hiddenFullCount > 0 && (
+            <span className="text-[#6F8796]"> · {hiddenFullCount} full hidden</span>
+          )}
         </span>
-        <span className="text-[11px] text-[#4682B4] font-semibold flex items-center gap-1">
-          <CheckCircle2 className="w-3.5 h-3.5" />
-          <span>WiFi, Electricity, Water &amp; Highway Access checked</span>
-        </span>
+
+        <label className="inline-flex items-center gap-2 text-xs font-medium text-[#1B365D] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={showFullProperties}
+            onChange={(e) => setShowFullProperties(e.target.checked)}
+            className="rounded accent-[#4682B4]"
+          />
+          <span>Show full properties</span>
+        </label>
       </div>
 
-      {filteredAndSortedListings.length === 0 ? (
-        <div className="p-10 bg-white rounded-3xl border border-[#CFDEEA] text-center space-y-3">
-          <div className="w-12 h-12 rounded-full bg-[#F6F9FB] flex items-center justify-center mx-auto text-[#8C9E92]">
-            <Search className="w-6 h-6" />
-          </div>
-          <h3 className="font-bold text-base text-[#1B365D]">No Properties Match These Filters</h3>
+      {/* Results Grid */}
+      {visibleListings.length === 0 ? (
+        <div className="p-10 bg-white rounded-2xl border border-[#CFDEEA] text-center space-y-3">
+          <Search className="w-8 h-8 text-[#6F8796] mx-auto" />
+          <h3 className="font-bold text-base text-[#1B365D]">No matching properties</h3>
           <p className="text-xs text-[#4A6B82] max-w-sm mx-auto">
-            Try adjusting your WiFi, electricity, or water billing preferences, or increasing your distance radius.
+            {hiddenFullCount > 0 && !showFullProperties
+              ? `${hiddenFullCount} matching ${hiddenFullCount === 1 ? 'property is' : 'properties are'} currently filled. Turn on "Show full properties" to see them.`
+              : 'Try adjusting your budget, utility filters, or search radius.'}
           </p>
-          <button
-            onClick={handleResetFilters}
-            className="py-2.5 px-5 bg-[#1B365D] text-white rounded-2xl text-xs font-bold cursor-pointer hover:bg-[#132846] transition-colors"
-          >
-            Reset All Filters
-          </button>
+          <div className="flex justify-center gap-2">
+            {hiddenFullCount > 0 && !showFullProperties && (
+              <button
+                type="button"
+                onClick={() => setShowFullProperties(true)}
+                className="py-2 px-4 bg-[#EAF2F8] text-[#1B365D] border border-[#CFDEEA] rounded-xl text-xs font-semibold cursor-pointer hover:bg-[#DFECF6] transition"
+              >
+                Show full ({hiddenFullCount})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="py-2 px-4 bg-[#1B365D] text-white rounded-xl text-xs font-semibold cursor-pointer hover:bg-[#132846] transition"
+            >
+              Clear filters
+            </button>
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredAndSortedListings.map(({ item, distanceKm }) => (
+          {visibleListings.map(({ item, distanceKm }) => (
             <ListingCard
               key={item.id}
               listing={item}
@@ -613,7 +893,6 @@ export const LibraryView: React.FC<Props> = ({
               isSaved={savedIds.includes(item.id)}
               onToggleSave={onToggleSave}
               onSelectListing={onSelectListing}
-              onReport={onReportListing}
             />
           ))}
         </div>

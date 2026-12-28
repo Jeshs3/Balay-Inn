@@ -305,14 +305,27 @@ export function getComprehensiveBoardingHouseDetails(listing: BoardingHouseListi
   const spec = listing.specifications || {};
   const allText = `${listing.title} ${listing.shortDescription} ${listing.fullDescription} ${(listing.amenities || []).join(' ')} ${(listing.houseRules || []).join(' ')}`.toLowerCase();
 
-  // 1. Living Environment
-  let propertyType = 'Gated Boarding House';
-  if (allText.includes('dormitory') || allText.includes('dorm')) {
-    propertyType = 'Student Dormitory';
-  } else if (allText.includes('apartment') || allText.includes('studio')) {
-    propertyType = 'Apartment-Style Boarding House';
-  } else if (allText.includes('compound') || allText.includes('residence')) {
-    propertyType = 'Residential Boarding Compound';
+  // 1. Living Environment — authoritative classification from public.properties.property_type
+  const rawType = (listing.propertyType || '').trim().toLowerCase();
+  let propertyType = 'Boarding House';
+  if (rawType === 'apartment') {
+    propertyType = 'Apartment';
+  } else if (rawType === 'condominium' || rawType === 'condo') {
+    propertyType = 'Condominium';
+  } else if (rawType === 'studio') {
+    propertyType = 'Studio';
+  } else if (rawType === 'townhouse') {
+    propertyType = 'Townhouse';
+  } else if (rawType === 'boarding house' || rawType === 'boarding_house') {
+    propertyType = 'Boarding House';
+  } else if (allText.includes('condominium') || allText.includes('condo')) {
+    propertyType = 'Condominium';
+  } else if (allText.includes('townhouse')) {
+    propertyType = 'Townhouse';
+  } else if (allText.includes('studio')) {
+    propertyType = 'Studio';
+  } else if (allText.includes('apartment')) {
+    propertyType = 'Apartment';
   }
 
   let atmosphere = 'Student & Working Professional Friendly';

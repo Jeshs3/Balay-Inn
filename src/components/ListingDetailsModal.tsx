@@ -16,6 +16,9 @@ import { getComprehensiveBoardingHouseDetails } from '../utils/propertyDetails';
 import { PropertyDetailMap } from './PropertyDetailMap';
 import { findNearestLandmarkRealtime, RealtimeLandmark } from '../services/landmarkService';
 import { formatCapitalizedName } from '../utils/nameFormatter';
+import { normalizePropertyType } from '../utils/propertyTypes';
+import { estimateMoveInCost } from '../utils/savedSearches';
+import { useIsUserOnline } from '../services/presenceService';
 
 interface Props {
   listing: BoardingHouseListing;
@@ -35,6 +38,8 @@ export const ListingDetailsModal: React.FC<Props> = ({
   onUserSignedIn,
 }) => {
   const [selectedPhotoIndex, setSelectedPhotoIndex] = useState(0);
+  const [selectedEstimatorRoomId, setSelectedEstimatorRoomId] = useState<string>('');
+  const isHostOnline = useIsUserOnline(listing.hostId);
 
   // Real-time nearest landmark detection
   const [realtimeLandmark, setRealtimeLandmark] = useState<RealtimeLandmark | null>(null);
@@ -219,63 +224,88 @@ export const ListingDetailsModal: React.FC<Props> = ({
   ];
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-xs">
-      <div className="bg-white w-full h-full sm:h-auto sm:max-h-[88vh] sm:max-w-[800px] sm:rounded-3xl shadow-2xl border border-stone-200 flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+    <div className="fixed inset-0 z-40 flex items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
+      <div className="bg-white w-full h-[100dvh] sm:h-auto sm:max-h-[90dvh] sm:my-auto sm:max-w-[800px] sm:rounded-3xl shadow-2xl border border-stone-200 flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200">
         
         {/* ======================================================== */}
         {/* 1. PROPERTY HEADER (COMPACT & UNCLUTTERED) */}
         {/* ======================================================== */}
-        <header className="px-4 sm:px-6 py-4 border-b border-slate-100 bg-white z-10 shrink-0 flex items-center justify-between gap-3">
+        <header className="px-4 sm:px-6 py-4 border-b border-slate-100 bg-white z-10 shrink-0 flex items-start justify-between gap-3">
           <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="font-extrabold text-base sm:text-xl text-slate-900 tracking-tight truncate font-poppins">
+            <div className="flex items-start gap-2 flex-wrap">
+              <h1 className="font-extrabold text-base sm:text-xl text-slate-900 tracking-tight leading-snug font-poppins break-words">
                 {listing.title}
               </h1>
               {isUnverified ? (
-                <span className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 shrink-0">
+                <span className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 shrink-0 mt-0.5">
                   <Clock className="w-3 h-3 text-amber-600" />
                   Pending Review
                 </span>
               ) : (
-                <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200/80 px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 shrink-0">
+                <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200/80 px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 shrink-0 mt-0.5">
                   <CheckCircle2 className="w-3 h-3 text-emerald-600" />
                   Verified &amp; Live
                 </span>
               )}
             </div>
 
-            {/* 📍 Landmark / Location */}
-            <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5 truncate">
-              <MapPin className="w-3.5 h-3.5 text-sky-600 shrink-0" />
-              <span className="truncate">
-                {realtimeLandmark ? (
-                  <>
-                    <strong className="text-slate-800 font-semibold">Near {realtimeLandmark.name}</strong> ({realtimeLandmark.distanceFormatted}) · {listing.barangay}, {listing.city}
-                  </>
-                ) : (
-                  <>
-                    {listing.nearbyLandmark ? `${listing.nearbyLandmark} · ` : ''}{listing.barangay}, {listing.city}
-                  </>
-                )}
+            {/* Property Type & Full Location (never cut off) */}
+            <p className="text-xs text-slate-600 mt-1 flex items-start gap-1.5 leading-relaxed">
+              <MapPin className="w-3.5 h-3.5 text-sky-600 shrink-0 mt-0.5" />
+              <span className="min-w-0 break-words">
+                <span className="font-semibold text-slate-700">{normalizePropertyType(listing.propertyType)}</span>
+                <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+                {(() => {
+                  const fullArea =
+                    [listing.barangay, listing.city].filter(Boolean).join(', ') ||
+                    listing.location ||
+                    'Location not specified';
+                  if (realtimeLandmark) {
+                    return (
+                      <>
+                        <strong className="text-slate-800 font-semibold">Near {realtimeLandmark.name}</strong> ({realtimeLandmark.distanceFormatted})
+                        <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+                        <span>{fullArea}</span>
+                      </>
+                    );
+                  }
+                  return (
+                    <>
+                      {listing.nearbyLandmark ? `${listing.nearbyLandmark} · ` : ''}
+                      <span>{fullArea}</span>
+                    </>
+                  );
+                })()}
               </span>
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
+              type="button"
               onClick={() => onToggleSave(listing.id)}
-              className={`p-2.5 rounded-full border border-slate-200 hover:bg-slate-50 transition-colors cursor-pointer ${
+              className={`p-2 sm:p-2.5 rounded-full border border-slate-200 hover:bg-slate-50 transition-colors cursor-pointer ${
                 isSaved ? 'text-rose-600 bg-rose-50 border-rose-200' : 'text-slate-600'
               }`}
               title={isSaved ? 'Saved property' : 'Save property'}
-              aria-label="Save property"
+              aria-label={isSaved ? 'Remove from saved properties' : 'Save property'}
             >
               <Heart className={`w-4 h-4 ${isSaved ? 'fill-current' : ''}`} />
             </button>
             <button
+              type="button"
+              onClick={() => setShowReportModal(true)}
+              className="p-2 sm:p-2.5 rounded-full border border-slate-200 text-slate-500 hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors cursor-pointer"
+              title="Report or flag this listing"
+              aria-label="Report or flag this listing"
+            >
+              <Flag className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
               onClick={onClose}
-              className="p-2.5 rounded-full border border-slate-200 hover:bg-slate-100 text-slate-600 transition-colors cursor-pointer"
-              title="Close modal"
+              className="p-2 sm:p-2.5 rounded-full border border-slate-200 hover:bg-slate-100 text-slate-600 transition-colors cursor-pointer"
+              title="Close details"
               aria-label="Close details"
             >
               <X className="w-4 h-4" />
@@ -490,12 +520,12 @@ export const ListingDetailsModal: React.FC<Props> = ({
           {/* 6. LOCATION & NEAREST LANDMARK (REAL-TIME MAP CHECK) */}
           {/* ======================================================== */}
           <section className="space-y-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-xs font-bold text-stone-500 uppercase tracking-wider flex items-center gap-1.5">
-                <Navigation className="w-3.5 h-3.5 text-[#4682B4]" />
-                Location &amp; Real-Time Nearest Landmark
+                <Navigation className="w-3.5 h-3.5 text-[#4682B4] shrink-0" />
+                <span>Location &amp; Real-Time Nearest Landmark</span>
               </h2>
-              <span className="text-[10px] font-semibold text-[#1B365D] bg-sky-50 px-2 py-0.5 rounded-full border border-sky-200">
+              <span className="text-[10px] font-semibold text-[#1B365D] bg-sky-50 px-2 py-0.5 rounded-full border border-sky-200 shrink-0">
                 Live Auto-Pinned
               </span>
             </div>
@@ -597,25 +627,31 @@ export const ListingDetailsModal: React.FC<Props> = ({
                 </button>
                 {openAccordions.location && (
                   <div className="px-4 pb-3.5 pt-1 space-y-2 border-t border-stone-100 text-stone-700 font-poppins">
-                    <div className="flex justify-between">
-                      <span className="text-stone-500">Live Nearest Landmark:</span>
-                      <span className="font-semibold text-stone-900 text-right">
+                    <div className="flex justify-between items-start gap-3">
+                      <span className="text-stone-500 shrink-0">Full Address:</span>
+                      <span className="font-semibold text-stone-900 text-right break-words">
+                        {[listing.barangay, listing.city, listing.province].filter(Boolean).join(', ') || listing.location || 'Not specified'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-start gap-3">
+                      <span className="text-stone-500 shrink-0">Live Nearest Landmark:</span>
+                      <span className="font-semibold text-stone-900 text-right break-words">
                         {realtimeLandmark ? `${realtimeLandmark.name} (${realtimeLandmark.categoryLabel})` : (listing.nearbyLandmark || 'Near city center route')}
                       </span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-stone-500">Landmark Distance:</span>
-                      <span className="font-semibold text-[#4682B4]">
+                    <div className="flex justify-between items-start gap-3">
+                      <span className="text-stone-500 shrink-0">Landmark Distance:</span>
+                      <span className="font-semibold text-[#4682B4] text-right">
                         {realtimeLandmark ? `${realtimeLandmark.distanceFormatted} (${realtimeLandmark.walkingTime} · ${realtimeLandmark.drivingTime})` : 'Calculating...'}
                       </span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-stone-500">Highway Distance:</span>
-                      <span className="font-semibold text-stone-800">{bhDetails.essentials.highwayDistance.label}</span>
+                    <div className="flex justify-between items-start gap-3">
+                      <span className="text-stone-500 shrink-0">Highway Distance:</span>
+                      <span className="font-semibold text-stone-800 text-right">{bhDetails.essentials.highwayDistance.label}</span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-stone-500">Area Atmosphere:</span>
-                      <span className="font-semibold text-stone-800">{bhDetails.livingEnvironment.atmosphere || 'Peaceful neighborhood'}</span>
+                    <div className="flex justify-between items-start gap-3">
+                      <span className="text-stone-500 shrink-0">Area Atmosphere:</span>
+                      <span className="font-semibold text-stone-800 text-right">{bhDetails.livingEnvironment.atmosphere || 'Peaceful neighborhood'}</span>
                     </div>
                   </div>
                 )}
@@ -671,6 +707,68 @@ export const ListingDetailsModal: React.FC<Props> = ({
                   </div>
                 )}
               </div>
+
+              {/* Est. Move-In Cost Calculator */}
+              {(() => {
+                const selectedRoom =
+                  listing.rooms.find((r) => r.id === selectedEstimatorRoomId) ||
+                  listing.rooms[0] ||
+                  null;
+                const moveIn = estimateMoveInCost(
+                  listing,
+                  selectedRoom ? selectedRoom.monthlyRent : listing.minMonthlyRent
+                );
+
+                return (
+                  <div className="p-4 rounded-2xl bg-[#F6F9FB] border border-[#CFDEEA] space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-bold text-[#1B365D]">Est. move-in cost</span>
+                      {listing.rooms.length > 1 && (
+                        <select
+                          value={selectedRoom?.id || ''}
+                          onChange={(e) => setSelectedEstimatorRoomId(e.target.value)}
+                          className="text-[11px] bg-white border border-[#CFDEEA] rounded-lg px-2 py-1 text-[#1B365D] font-medium focus:outline-hidden"
+                        >
+                          {listing.rooms.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.name} (₱{r.monthlyRent.toLocaleString()}/mo)
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5 text-[11px] text-[#4A6B82] tabular-nums">
+                      <div className="flex justify-between">
+                        <span>
+                          {moveIn.advanceMonths > 0
+                            ? `Advance rent (${moveIn.advanceMonths} mo)`
+                            : '1st month rent'}
+                        </span>
+                        <span className="font-semibold text-[#1B365D]">
+                          ₱{(moveIn.advanceMonths > 0 ? moveIn.advanceAmount : moveIn.monthlyRent).toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>
+                          Security deposit{moveIn.isDepositRefundable ? ' (refundable)' : ' (non-refundable)'}
+                        </span>
+                        <span className="font-semibold text-[#1B365D]">
+                          ₱{moveIn.depositAmount.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="pt-2 border-t border-[#CFDEEA] flex justify-between text-xs font-bold text-[#1B365D]">
+                        <span>Estimated total at move-in</span>
+                        <span>₱{moveIn.totalMoveIn.toLocaleString()}</span>
+                      </div>
+                    </div>
+
+                    <p className="text-[10px] text-[#6F8796]">
+                      Estimate excludes optional add-ons or metered utilities. Confirm exact fees with the host before paying.
+                    </p>
+                  </div>
+                );
+              })()}
             </div>
           </section>
 
@@ -760,13 +858,37 @@ export const ListingDetailsModal: React.FC<Props> = ({
           {/* ======================================================== */}
           <section className="p-3.5 bg-white rounded-2xl border border-stone-200 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-full bg-sky-50 text-[#4682B4] font-bold text-sm flex items-center justify-center shrink-0 border border-sky-200">
-                {(formatCapitalizedName(listing.hostName) || 'H').charAt(0).toUpperCase()}
+              <div className="relative shrink-0">
+                <div className="w-10 h-10 rounded-full bg-sky-50 text-[#4682B4] font-bold text-sm flex items-center justify-center border border-sky-200">
+                  {(formatCapitalizedName(listing.hostName) || 'H').charAt(0).toUpperCase()}
+                </div>
+                <span
+                  className={`absolute bottom-0 right-0 w-3 h-3 rounded-full ring-2 ring-white ${
+                    isHostOnline ? 'bg-emerald-500' : 'bg-slate-300'
+                  }`}
+                  title={isHostOnline ? 'Online now' : 'Offline'}
+                  aria-hidden="true"
+                />
               </div>
               <div className="min-w-0">
-                <h4 className="font-bold text-sm text-[#1B365D] truncate">{formatCapitalizedName(listing.hostName)}</h4>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <h4 className="font-bold text-sm text-[#1B365D] break-words">{formatCapitalizedName(listing.hostName)}</h4>
+                  <span
+                    className={`inline-flex items-center gap-1 text-[10px] font-bold ${
+                      isHostOnline ? 'text-emerald-700' : 'text-slate-500'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        isHostOnline ? 'bg-emerald-500' : 'bg-slate-400'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    {isHostOnline ? 'Online now' : 'Offline'}
+                  </span>
+                </div>
                 <p className="text-[11px] text-[#4682B4] font-medium flex items-center gap-1">
-                  <CheckCircle2 className="w-3 h-3" />
+                  <CheckCircle2 className="w-3 h-3 shrink-0" />
                   {listing.privateVerification?.isOwner ? 'Direct Property Owner' : 'Verified Property Host'}
                 </p>
                 <p className="text-[10px] text-stone-400 mt-0.5">
@@ -783,14 +905,15 @@ export const ListingDetailsModal: React.FC<Props> = ({
             </button>
           </section>
 
-          {/* Report Listing link */}
-          <div className="text-center pt-1">
+          {/* Report Listing action */}
+          <div className="pt-2 flex justify-center">
             <button
+              type="button"
               onClick={() => setShowReportModal(true)}
-              className="text-[11px] text-stone-400 hover:text-red-600 transition inline-flex items-center gap-1 cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-stone-200 hover:border-red-200 hover:bg-red-50 text-xs font-medium text-stone-600 hover:text-red-700 transition inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <Flag className="w-3 h-3" />
-              Report listing for incorrect details or payment pressure
+              <Flag className="w-3.5 h-3.5" />
+              <span>Report listing for incorrect details or payment pressure</span>
             </button>
           </div>
         </div>
@@ -798,19 +921,19 @@ export const ListingDetailsModal: React.FC<Props> = ({
         {/* ======================================================== */}
         {/* 11. STICKY ACTION BAR */}
         {/* ======================================================== */}
-        <footer className="p-3 sm:p-4 bg-white border-t border-slate-100 flex items-center gap-3 shrink-0 z-10 shadow-xs">
+        <footer className="p-3 sm:p-4 bg-white border-t border-[#EAF2F8] flex items-center gap-3 shrink-0 z-10">
           <button
             onClick={() => handleActionClick('contact')}
-            className="flex-1 py-3 px-4 bg-white hover:bg-slate-50 text-slate-800 rounded-xl border border-slate-300 font-bold text-xs sm:text-sm transition text-center cursor-pointer"
+            className="flex-1 py-3 px-4 bg-white hover:bg-[#EAF2F8] text-[#1B365D] rounded-xl border border-[#CFDEEA] font-bold text-xs sm:text-sm transition text-center cursor-pointer"
           >
             Contact Host
           </button>
           
           <button
             onClick={() => handleActionClick('schedule')}
-            className="flex-1 sm:flex-2 py-3 px-4 bg-slate-900 hover:bg-sky-900 active:bg-slate-950 text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm transition cursor-pointer font-poppins"
+            className="flex-1 sm:flex-2 py-3 px-4 bg-[#1B365D] hover:bg-[#132846] active:bg-[#0F2038] text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer font-poppins"
           >
-            <Calendar className="w-4 h-4 text-sky-400" />
+            <Calendar className="w-4 h-4 text-[#EAF2F8]" />
             <span>Schedule Viewing</span>
           </button>
         </footer>
@@ -820,8 +943,8 @@ export const ListingDetailsModal: React.FC<Props> = ({
       {/* VERIFICATION DETAILS MODAL (PROGRESSIVE DISCLOSURE) */}
       {/* ======================================================== */}
       {showVerificationModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="bg-white rounded-2xl max-w-md w-full p-5 border border-stone-200 shadow-xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-5 border border-stone-200 shadow-xl space-y-4 my-auto">
             <div className="flex items-center justify-between pb-2 border-b border-stone-100">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-[#4682B4]" />
