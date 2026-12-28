@@ -45,8 +45,7 @@ export const PlatformSplashScreen: React.FC<Props> = ({
   const DEFAULT_APK_DOWNLOAD_URL =
     'https://github.com/Jeshs3/Balay-Inn/releases/download/balayinn.v1.1/Balay-Inn.apk';
 
-  // Floating APK / Mobile App Download State
-  const [isApkCardMinimized, setIsApkCardMinimized] = useState(false);
+  // Mobile App / APK Download Modal State
   const [showApkModal, setShowApkModal] = useState(false);
   const [apkDownloadUrl, setApkDownloadUrl] = useState<string | null>(() => {
     const envUrl = (import.meta as any).env?.VITE_APK_DOWNLOAD_URL;
@@ -178,38 +177,59 @@ export const PlatformSplashScreen: React.FC<Props> = ({
                 setActiveTab('overview');
               }
             }}
-            className={`flex items-center gap-3 text-left transition-all ${
+            className={`flex items-center gap-2.5 sm:gap-3 text-left min-w-0 transition-all ${
               activeTab === 'browse' ? 'cursor-pointer hover:opacity-85' : 'cursor-default'
             }`}
             title={activeTab === 'browse' ? 'Click BH icon to return to Platform Overview' : 'Balay-Inn'}
           >
             <BalayInnLogo
-              size={42}
-              className={`rounded-2xl shadow-sm transition-transform ${
+              size={40}
+              className={`rounded-2xl shadow-sm shrink-0 transition-transform ${
                 activeTab === 'browse' ? 'hover:scale-105 ring-2 ring-[#4682B4]/40' : ''
               }`}
             />
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <span className="font-extrabold text-lg text-[#1B365D] tracking-tight font-poppins">Balay-Inn</span>
-                <span className="text-[10px] bg-[#EAF2F8] text-[#4682B4] font-bold px-2.5 py-0.5 rounded-full border border-[#CFDEEA]">
+                <span className="font-extrabold text-base sm:text-lg text-[#1B365D] tracking-tight font-poppins whitespace-nowrap">Balay-Inn</span>
+                <span className="hidden sm:inline-flex text-[10px] bg-[#EAF2F8] text-[#4682B4] font-bold px-2.5 py-0.5 rounded-full border border-[#CFDEEA] whitespace-nowrap">
                   VISAYAS · PH
                 </span>
                 {activeTab === 'browse' && (
-                  <span className="text-[10px] bg-slate-100 text-slate-600 font-semibold px-2 py-0.5 rounded-full hidden sm:inline-block">
+                  <span className="text-[10px] bg-slate-100 text-slate-600 font-semibold px-2 py-0.5 rounded-full hidden md:inline-block whitespace-nowrap">
                     ← Click BH to exit
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-[#4A6B82] -mt-0.5 font-medium">
+              <p className="text-[11px] text-[#4A6B82] -mt-0.5 font-medium hidden sm:block truncate">
                 Official Boarding House Platform for Visayas
               </p>
             </div>
           </button>
 
-          {/* Right Header: Clean without X and Sign In buttons as requested */}
-          <div className="hidden sm:flex items-center gap-2 text-xs font-semibold text-[#4A6B82]">
-            <span>Visayas Student &amp; Seeker Network</span>
+          {/* Top-Right Action: UX-friendly Download APK button + Install Guide */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowApkModal(true)}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-xl text-xs font-semibold text-[#1B365D] bg-[#F6F9FB] hover:bg-[#EAF2F8] border border-[#CFDEEA] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[#4682B4] focus-visible:ring-offset-2"
+              aria-label="Open Android APK install guide"
+              title="Install Guide & Web App Options"
+            >
+              <Info className="w-3.5 h-3.5 text-[#4682B4]" />
+              <span className="hidden md:inline">Install Guide</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleTriggerApkDownload}
+              className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-4 min-h-[40px] bg-[#1B365D] hover:bg-[#4682B4] active:bg-[#132846] text-white font-bold text-xs rounded-xl shadow-sm hover:shadow-md transition-all cursor-pointer whitespace-nowrap focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[#4682B4] focus-visible:ring-offset-2"
+              aria-label="Download Balay-Inn Android APK"
+              title="Download Android APK (opens install guide)"
+            >
+              <Download className="w-4 h-4 shrink-0" />
+              <span className="sm:hidden">Get APK</span>
+              <span className="hidden sm:inline">Download APK</span>
+            </button>
           </div>
         </div>
       </header>
@@ -560,70 +580,9 @@ export const PlatformSplashScreen: React.FC<Props> = ({
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-white/20 bg-slate-900/90 pt-5 pb-28 sm:pb-24 px-4 text-center text-xs text-slate-300">
+      <footer className="border-t border-white/20 bg-slate-900/90 py-5 px-4 text-center text-xs text-slate-300">
         <p>© {new Date().getFullYear()} Balay-Inn · Official Boarding House Platform for Visayas. All rights reserved.</p>
       </footer>
-
-      {/* Floating Mobile Version / APK Download Section */}
-      {isApkCardMinimized ? (
-        <button
-          type="button"
-          onClick={() => setIsApkCardMinimized(false)}
-          className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-30 py-2.5 px-4 bg-[#1B365D] hover:bg-[#4682B4] text-white border border-white/25 rounded-xl shadow-2xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap min-h-[40px]"
-          aria-label="Open mobile version download options"
-        >
-          <Smartphone className="w-4 h-4 text-sky-300" />
-          <span>Download Mobile App</span>
-        </button>
-      ) : (
-        <aside
-          aria-label="Download mobile version of Balay-Inn"
-          className="fixed bottom-3 left-3 right-3 sm:left-auto sm:bottom-6 sm:right-6 z-30 sm:w-[390px] bg-white/95 backdrop-blur-md border border-[#CFDEEA] rounded-2xl shadow-2xl p-3.5 sm:p-4 animate-in fade-in slide-in-from-bottom-4 duration-200"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <BalayInnLogo size={42} className="rounded-xl shadow-xs shrink-0" />
-              <div className="min-w-0">
-                <h4 className="font-bold text-[13px] sm:text-sm text-[#1B365D] leading-snug font-poppins">
-                  Download mobile version of Balay-Inn
-                </h4>
-                <p className="text-[11px] text-[#4A6B82] mt-0.5 truncate">
-                  Android APK · Fast access &amp; saved rooms
-                </p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setIsApkCardMinimized(true)}
-              className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer shrink-0 min-w-[32px] min-h-[32px] flex items-center justify-center"
-              title="Minimize"
-              aria-label="Minimize mobile download banner"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleTriggerApkDownload}
-              className="flex-1 py-2 px-4 bg-[#1B365D] hover:bg-[#4682B4] active:bg-[#132846] text-white font-bold text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap min-h-[40px] shadow-xs"
-            >
-              <Download className="w-4 h-4" />
-              <span>Download APK</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowApkModal(true)}
-              className="py-2 px-3.5 bg-[#F6F9FB] hover:bg-[#EAF2F8] text-[#1B365D] border border-[#CFDEEA] font-semibold text-xs rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 min-h-[40px]"
-            >
-              Install Guide
-            </button>
-          </div>
-        </aside>
-      )}
 
       {/* Mobile Version & APK Install Modal */}
       {showApkModal && (
